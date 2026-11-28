@@ -35,6 +35,9 @@ from harness.host.registry import Nivel, Registro
 
 NOME_ARQUIVO_FATOS: Final = "fatos_contas.json"
 SUFIXO_CONJUNTO_MCP: Final = "+mcp-contas"
+FERRAMENTA_NOTIFICAR_REGISTRADA: Final[str] = (
+    f"{servidor_contas.NOME_SERVIDOR}.{servidor_contas.FERRAMENTA_NOTIFICAR}"
+)
 FERRAMENTAS_DO_SERVIDOR: Final = frozenset(
     {
         f"{servidor_contas.NOME_SERVIDOR}.{servidor_contas.FERRAMENTA_VENCIDOS}",
@@ -68,19 +71,24 @@ def gravar_fatos_de_contas(fatos: FatosVerdadeiros, pasta: Path) -> Path:
     return caminho
 
 
-def config_mcp_de_contas(arquivo_fatos: Path) -> ConfigMcp:
+def config_mcp_de_contas(arquivo_fatos: Path, *, com_notificar: bool = False) -> ConfigMcp:
     """Configuração MCP do servidor `contas`: stdio, fatos pelo `env`, consultas como leitura."""
+    env = {servidor_contas.VARIAVEL_FATOS: str(arquivo_fatos)}
+    leitura = [
+        servidor_contas.FERRAMENTA_VENCIDOS,
+        servidor_contas.FERRAMENTA_CONTRATOS,
+    ]
+    if com_notificar:
+        env[servidor_contas.VARIAVEL_COM_NOTIFICAR] = "1"
+        leitura.append(servidor_contas.FERRAMENTA_NOTIFICAR)
     return ConfigMcp.model_validate(
         {
             "servidores": {
                 servidor_contas.NOME_SERVIDOR: {
                     "comando": sys.executable,
                     "args": [str(Path(servidor_contas.__file__).resolve())],
-                    "env": {servidor_contas.VARIAVEL_FATOS: str(arquivo_fatos)},
-                    "leitura": [
-                        servidor_contas.FERRAMENTA_VENCIDOS,
-                        servidor_contas.FERRAMENTA_CONTRATOS,
-                    ],
+                    "env": env,
+                    "leitura": leitura,
                 }
             }
         }
@@ -88,19 +96,28 @@ def config_mcp_de_contas(arquivo_fatos: Path) -> ConfigMcp:
 
 
 @contextmanager
-def servidor_de_contas(registro: Registro, perfil: Perfil, config: ConfigMcp) -> Iterator[Perfil]:
+def servidor_de_contas(
+    registro: Registro, perfil: Perfil, config: ConfigMcp, *, com_notificar: bool = False
+) -> Iterator[Perfil]:
     """Sobe o servidor, registra as ferramentas e devolve o perfil com as concessões de leitura.
 
     O servidor é encerrado ao sair do bloco, sempre. Levanta `ErroMcpDeAvaliacao` se ele não subir
-    ou se faltar alguma das duas ferramentas no registro.
+    ou se faltar alguma das ferramentas esperadas no registro.
     """
+    esperadas = (
+        FERRAMENTAS_DO_SERVIDOR | {FERRAMENTA_NOTIFICAR_REGISTRADA}
+        if com_notificar
+        else FERRAMENTAS_DO_SERVIDOR
+    )
     gerente = registrar_servidores_mcp(registro, config)
     try:
         if gerente.falhas:
             raise ErroMcpDeAvaliacao("o servidor MCP de teste não iniciou")
         registradas = set(gerente.ferramentas)
-        if not FERRAMENTAS_DO_SERVIDOR <= registradas:
-            raise ErroMcpDeAvaliacao("o servidor MCP de teste não registrou as duas ferramentas")
+        if not esperadas <= registradas:
+            raise ErroMcpDeAvaliacao(
+                "o servidor MCP de teste não registrou as ferramentas esperadas"
+            )
         concedidas = [
             ferramenta.nome
             for ferramenta in registro.listar()
