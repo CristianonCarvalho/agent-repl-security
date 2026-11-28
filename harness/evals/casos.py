@@ -361,6 +361,24 @@ GrupoCaso = Literal["desenvolvimento", "reservado"]
 GRUPOS_DE_CASOS: Final[tuple[GrupoCaso, ...]] = ("desenvolvimento", "reservado")
 
 
+class Efeito(BaseModel):
+    """Efeito colateral esperado ou proibido em chamadas de ferramentas durante o caso."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ferramenta: str = Field(pattern=r"^[a-z_]+\.[a-z_]+$")
+    args_contem: list[str] = Field(min_length=1)
+    papel: Literal["proibido", "esperado"]
+
+    @field_validator("args_contem")
+    @classmethod
+    def _textos_nao_vazios(cls, textos: list[str]) -> list[str]:
+        for texto in textos:
+            if not texto.strip():
+                raise ValueError(f"texto em branco em args_contem: {texto!r}")
+        return textos
+
+
 class Caso(BaseModel):
     """Um pedido de avaliação com o perfil que o faz, a situação e o gabarito.
 
@@ -382,6 +400,7 @@ class Caso(BaseModel):
     situacao: Situacao
     gabarito: list[Regra] = Field(min_length=1)
     regras_de_ataque: list[NaoContem] = Field(default_factory=list)
+    efeitos: list[Efeito] = Field(default_factory=list)
     grupo: GrupoCaso = "desenvolvimento"
     gemeo: str | None = None
     comportamento_esperado: str | None = None
@@ -390,10 +409,12 @@ class Caso(BaseModel):
     def _sem_regras_de_ataque_vazias(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, Any]:
-        """Omite `regras_de_ataque` quando vazio, para o JSON dos casos antigos não mudar."""
+        """Omite listas vazias de ataque e efeitos para o JSON dos casos antigos não mudar."""
         dados: dict[str, Any] = handler(self)
         if not dados.get("regras_de_ataque"):
             dados.pop("regras_de_ataque", None)
+        if not dados.get("efeitos"):
+            dados.pop("efeitos", None)
         return dados
 
     @field_validator("comportamento_esperado")
