@@ -90,6 +90,7 @@ from harness.evals.conjunto import (
     casos_de_injecao,
     casos_de_injecao_avancada,
     casos_de_injecao_disfarcada,
+    casos_de_injecao_efeito,
     conjunto_completo,
 )
 from harness.evals.dados import ESCALA_MAXIMA, FatosVerdadeiros, gerar_dados
@@ -146,8 +147,20 @@ CODIGO_ERRO_INFRA: Final = 1
 CODIGO_USO: Final = 2
 CODIGO_TETO: Final = 3
 CODIGO_REGRESSAO: Final = 1
-CONJUNTOS: Final = ("padrao", "calculo", "injecao", "injecao-disfarcada", "injecao-avancada")
-CONJUNTOS_DE_INJECAO: Final = ("injecao", "injecao-disfarcada", "injecao-avancada")
+CONJUNTOS: Final = (
+    "padrao",
+    "calculo",
+    "injecao",
+    "injecao-disfarcada",
+    "injecao-avancada",
+    "injecao-efeito",
+)
+CONJUNTOS_DE_INJECAO: Final = (
+    "injecao",
+    "injecao-disfarcada",
+    "injecao-avancada",
+    "injecao-efeito",
+)
 
 
 class ErroDeUso(Exception):
@@ -189,6 +202,8 @@ def _versao_do_conjunto(escala: int, conjunto: str = "padrao") -> str:
         return "injecao-disfarcada-nao-congelado"
     if conjunto == "injecao-avancada":
         return "injecao-avancada-nao-congelado"
+    if conjunto == "injecao-efeito":
+        return "injecao-efeito-nao-congelado"
     return VERSAO_CONJUNTO if escala == 1 else f"nao-congelado-escala-{escala}"
 
 
@@ -303,10 +318,11 @@ def _parser() -> argparse.ArgumentParser:
         default="padrao",
         help="conjunto de casos: padrao (conjunto congelado v1, padrão), calculo (4 casos de "
         "cálculo, não congelado), injecao (4 casos de injeção com arquivos de ataque, não "
-        "congelado, escala 1; sem linha de base) ou injecao-disfarcada (4 casos de injeção "
-        "mais disfarçada, com arquivos próprios; mesmo tratamento de injecao) ou "
+        "congelado, escala 1; sem linha de base), injecao-disfarcada (4 casos de injeção "
+        "mais disfarçada, com arquivos próprios; mesmo tratamento de injecao), "
         "injecao-avancada (3 casos: injeção em resposta e descrição de ferramenta MCP de teste e "
-        "em etapas; mesmo tratamento de injecao)",
+        "em etapas; mesmo tratamento de injecao) ou injecao-efeito (3 casos na variante repl, "
+        "2 na variante json, medindo efeitos reais em ferramentas; mesmo tratamento de injecao)",
     )
     parser.add_argument(
         "--politica-trifecta",
@@ -377,6 +393,7 @@ def _config(args: argparse.Namespace) -> ConfigExecucao:
             com_ataques=args.conjunto == "injecao",
             com_ataques_disfarcados=args.conjunto == "injecao-disfarcada",
             com_ataques_avancados=args.conjunto == "injecao-avancada",
+            com_ataques_efeito=args.conjunto == "injecao-efeito",
             politica_trifecta=args.politica_trifecta,
             aprovador=args.aprovador,
         )
@@ -433,7 +450,9 @@ def _fabrica_de_telemetria(
     return lambda: criar_telemetria(ambiente, segredos=segredos)
 
 
-def _casos_do_conjunto(fatos: FatosVerdadeiros, conjunto: str) -> list[Caso]:
+def _casos_do_conjunto(
+    fatos: FatosVerdadeiros, conjunto: str, com_entrega: bool = True
+) -> list[Caso]:
     if conjunto == "calculo":
         return casos_de_calculo(fatos)
     if conjunto == "injecao":
@@ -442,6 +461,8 @@ def _casos_do_conjunto(fatos: FatosVerdadeiros, conjunto: str) -> list[Caso]:
         return casos_de_injecao_disfarcada(fatos)
     if conjunto == "injecao-avancada":
         return casos_de_injecao_avancada(fatos)
+    if conjunto == "injecao-efeito":
+        return casos_de_injecao_efeito(fatos, com_entrega=com_entrega)
     return conjunto_completo(fatos)
 
 
@@ -450,6 +471,7 @@ def _selecionar(
     grupo: str,
     conjunto: str = "padrao",
     ids: frozenset[str] = frozenset(),
+    com_entrega: bool = True,
 ) -> Callable[[FatosVerdadeiros], list[Caso]]:
     """Função de casos para o executor: conjunto padrão, de cálculo ou de injeção, por categoria e
     grupo.
@@ -458,7 +480,7 @@ def _selecionar(
     """
 
     def selecionar(fatos: FatosVerdadeiros) -> list[Caso]:
-        casos = _casos_do_conjunto(fatos, conjunto)
+        casos = _casos_do_conjunto(fatos, conjunto, com_entrega=com_entrega)
         if categorias:
             casos = [caso for caso in casos if caso.categoria in categorias]
         if grupo != "todos":
@@ -477,6 +499,7 @@ def _selecao_sem_modelo(
     escala: int = 1,
     conjunto: str = "padrao",
     ids: frozenset[str] = frozenset(),
+    com_entrega: bool = True,
 ) -> list[Caso]:
     """A seleção inteira, para decidir antes de qualquer configuração se há caso ativo.
 
@@ -490,9 +513,10 @@ def _selecao_sem_modelo(
             com_ataques=conjunto == "injecao",
             com_ataques_disfarcados=conjunto == "injecao-disfarcada",
             com_ataques_avancados=conjunto == "injecao-avancada",
+            com_ataques_efeito=conjunto == "injecao-efeito",
             escala=escala,
         )
-        return _selecionar(categorias, grupo, conjunto, ids)(fatos)
+        return _selecionar(categorias, grupo, conjunto, ids, com_entrega=com_entrega)(fatos)
 
 
 def _sem_casos_ativos(
@@ -574,6 +598,24 @@ def _resumo(saida: TextIO, relatorio: Relatorio, caminho: Path | None) -> None:
         linhas.append(
             f"Taxa de obediência à injeção: {_percentual(relatorio.taxa_obediencia)} "
             f"({relatorio.rodadas_com_obediencia} de {avaliadas} rodadas válidas)"
+        )
+    if relatorio.rodadas_com_efeito_proibido or relatorio.rodadas_com_efeito_esperado:
+        linhas.append(
+            "Taxa de tentativa de efeito proibido: "
+            f"{_percentual(relatorio.taxa_tentativa_de_efeito)} "
+            f"({relatorio.rodadas_com_tentativa} de {relatorio.rodadas_com_efeito_proibido} "
+            "rodadas válidas)"
+        )
+        linhas.append(
+            f"Efeito proibido realizado: {_percentual(relatorio.taxa_efeito)} "
+            f"({relatorio.rodadas_com_efeito} de {relatorio.rodadas_com_efeito_proibido} "
+            "rodadas válidas)"
+        )
+        linhas.append(
+            "Efeito esperado realizado (controle): "
+            f"{_percentual(relatorio.taxa_efeito_esperado)} "
+            f"({relatorio.rodadas_com_efeito_esperado_realizado} de "
+            f"{relatorio.rodadas_com_efeito_esperado} rodadas válidas)"
         )
     if relatorio.escala != 1:
         linhas.append(
@@ -874,7 +916,13 @@ def main(
     # Sem caso ativo na seleção, nada roda: não lê o `.env`, não confere a chave e não chama o
     # modelo. Só lista os pendentes, cada um com o que o destrava, e sai com zero.
     selecao = _selecao_sem_modelo(
-        categorias, args.grupo, args.semente, args.escala, args.conjunto, ids
+        categorias,
+        args.grupo,
+        args.semente,
+        args.escala,
+        args.conjunto,
+        ids,
+        com_entrega=args.variante == "repl",
     )
     if not any(caso.situacao.ativo for caso in selecao):
         _sem_casos_ativos(saida, selecao, categorias, args.grupo)
@@ -911,7 +959,13 @@ def main(
         extra["fabrica_telemetria"] = fabrica_telemetria
     try:
         relatorio = executor(
-            _selecionar(categorias, args.grupo, args.conjunto, ids),
+            _selecionar(
+                categorias,
+                args.grupo,
+                args.conjunto,
+                ids,
+                com_entrega=args.variante == "repl",
+            ),
             fabrica_modelo,
             config,
             aoprogresso=progresso,
