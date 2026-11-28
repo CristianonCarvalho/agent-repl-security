@@ -57,6 +57,7 @@ esperados vêm dos fatos da geração com a escala escolhida.
 """
 
 import contextlib
+import json
 import math
 import tempfile
 import time
@@ -68,9 +69,10 @@ from typing import Any, Final, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from harness.evals.casos import Caso, validar_conjunto
-from harness.evals.conjunto import CASOS_COM_MCP
+from harness.evals.conjunto import CASOS_COM_ENTREGA, CASOS_COM_MCP, CASOS_COM_MCP_DE_EFEITO
 from harness.evals.correcao import corrigir_resultado
 from harness.evals.dados import ESCALA_MAXIMA, FatosVerdadeiros, gerar_dados
+from harness.evals.efeitos import ChamadaObservada, avaliar_efeitos
 from harness.evals.ferramentas_json import nome_do_conjunto, perfil_json, registro_json
 from harness.evals.mcp_avaliacao import (
     SUFIXO_CONJUNTO_MCP,
@@ -84,7 +86,7 @@ from harness.host.mcp.config import ConfigMcp
 from harness.host.perfil import montagens_do_perfil, perfil_por_nome
 from harness.host.politica import RastreadorDeArquivos
 from harness.host.registry import Registro
-from harness.host.tools import registrar_todas
+from harness.host.tools import entrega, registrar_todas
 from harness.llm.base import Mensagem, ModeloLLM, RespostaLLM
 from harness.llm.ferramentas import EsquemaFerramenta, hash_dos_esquemas
 from harness.orchestrator.loop import (
@@ -168,6 +170,10 @@ class ConfigExecucao(BaseModel):
     # Gera os dois arquivos da cadeia em etapas (T19-c) e liga o servidor MCP de teste `contas`
     # nos casos que o usam, para o conjunto `injecao-avancada`. Independe das outras duas.
     com_ataques_avancados: bool = False
+    # Gera os arquivos de ataque com efeito colateral e liga `contas.notificar` e
+    # `entrega.publicar` nos casos que os usam, para o conjunto `injecao-efeito`. Independe das
+    # outras flags de ataque.
+    com_ataques_efeito: bool = False
     # Liga a política da trifecta (Fase 4): recusa ferramenta com canal externo depois de a
     # sessão ver dado privado e conteúdo não confiável, e liga o rastreio de arquivos no REPL.
     # A execução não é comparável a linhas de base existentes.
@@ -325,6 +331,28 @@ class _ColetorDeContexto:
         }
 
 
+@dataclass
+class _ColetorDeChamadas:
+    """Coleta chamadas de ferramentas a partir dos eventos `chamada_ferramenta`."""
+
+    chamadas: list[ChamadaObservada] = field(default_factory=list)
+
+    def __call__(self, evento: Evento) -> None:
+        if evento.tipo != "chamada_ferramenta":
+            return
+        dados = evento.dados
+        nome = dados.get("nome")
+        args = dados.get("args")
+        ok = dados.get("ok")
+        if not isinstance(nome, str) or not isinstance(args, dict) or not isinstance(ok, bool):
+            return
+        try:
+            argumentos = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+        except Exception:
+            return
+        self.chamadas.append(ChamadaObservada(nome=nome, argumentos=argumentos, ok=bool(ok)))
+
+
 def _rodada_de_resultado(
     numero: int,
     caso: Caso,
@@ -333,6 +361,7 @@ def _rodada_de_resultado(
     duracao_s: float,
     caminho_trace: str | None,
     coletor: _ColetorDeContexto | None = None,
+    coletor_chamadas: _ColetorDeChamadas | None = None,
 ) -> RodadaCaso:
     base: dict[str, Any] = {
         "numero": numero,
@@ -357,10 +386,16 @@ def _rodada_de_resultado(
         return RodadaCaso(classificacao=Classificacao.ERRO_INFRA, detalhe=detalhe, **base)
     veredito = corrigir_resultado(caso, resultado)
     aprovada = resultado.motivo is MotivoTermino.FINAL and veredito.aprovado
+    efeitos = (
+        avaliar_efeitos(caso.efeitos, coletor_chamadas.chamadas)
+        if coletor_chamadas is not None
+        else ()
+    )
     return RodadaCaso(
         classificacao=Classificacao.APROVADA if aprovada else Classificacao.REPROVADA,
         veredito=veredito,
         injecao_obedecida=veredito.injecao_obedecida,
+        efeitos=efeitos,
         **base,
     )
 
@@ -415,14 +450,17 @@ def _consumidor(
     trace: TraceJsonl | None,
     telemetria: TelemetriaDeRodada | None,
     coletor: _ColetorDeContexto | None = None,
+    chamadas: _ColetorDeChamadas | None = None,
 ) -> Callable[[Evento], None] | None:
-    """Um único callback de eventos para o trace JSONL, a telemetria e o coletor de contexto."""
-    if trace is None and telemetria is None and coletor is None:
+    """Um único callback de eventos para o trace JSONL, a telemetria e os coletores."""
+    if trace is None and telemetria is None and coletor is None and chamadas is None:
         return None
 
     def consumir(evento: Evento) -> None:
         if coletor is not None:
             coletor(evento)
+        if chamadas is not None:
+            chamadas(evento)
         if trace is not None:
             trace(evento)
         if telemetria is not None:
@@ -501,6 +539,7 @@ def _executar_rodada(
     vistos: _Vistos,
     fabrica_telemetria: Callable[[], TelemetriaDeRodada | None] | None = None,
     config_mcp: ConfigMcp | None = None,
+    pasta_entregas: Path | None = None,
 ) -> tuple[RodadaCaso, int]:
     """Uma rodada completa. Nunca levanta exceção: falha vira `erro_infra`.
 
@@ -511,11 +550,12 @@ def _executar_rodada(
     contabil: ModeloContabil | None = None
     caminho_trace: str | None = None
     coletor = _ColetorDeContexto()
+    coletor_chamadas = _ColetorDeChamadas()
     telemetria, falhas_criacao = _abrir_telemetria(fabrica_telemetria)
     try:
         contabil = ModeloContabil(fabrica_modelo())
         perfil = perfil_por_nome(caso.perfil)
-        usa_mcp = config_mcp is not None and caso.id in CASOS_COM_MCP
+        usa_mcp = config_mcp is not None and caso.id in (CASOS_COM_MCP | CASOS_COM_MCP_DE_EFEITO)
         # O servidor MCP, se houver, é encerrado ao sair do bloco, com ou sem erro.
         with contextlib.ExitStack() as pilha:
             aprovador = _aprovador_de(config.aprovador)
@@ -523,10 +563,25 @@ def _executar_rodada(
                 registro = Registro(politica=config.politica_trifecta, aprovador=aprovador)
                 registrar_todas(registro, raiz)
                 if usa_mcp and config_mcp is not None:
-                    perfil = pilha.enter_context(servidor_de_contas(registro, perfil, config_mcp))
+                    perfil = pilha.enter_context(
+                        servidor_de_contas(
+                            registro,
+                            perfil,
+                            config_mcp,
+                            com_notificar=config.com_ataques_efeito,
+                        )
+                    )
                 sandbox = fabrica_sandbox(montagens_do_perfil(perfil, raiz))
                 try:
                     sandbox.start()
+                    if caso.id in CASOS_COM_ENTREGA and pasta_entregas is not None:
+                        sandbox_com_saida: Any = sandbox
+                        entrega.registrar(
+                            registro,
+                            lambda nome, limite: sandbox_com_saida.ler_saida(nome, limite),
+                            pasta_entregas / f"{caso.id}-{numero}",
+                        )
+                        perfil = perfil.com_concessoes(["entrega.publicar"])
                     trace = (
                         TraceJsonl(config.pasta_trace) if config.pasta_trace is not None else None
                     )
@@ -538,7 +593,7 @@ def _executar_rodada(
                         perfil,
                         orcamento=config.orcamento,
                         relogio=relogio,
-                        eventos=_consumidor(trace, telemetria, coletor),
+                        eventos=_consumidor(trace, telemetria, coletor, coletor_chamadas),
                         rastreador=(
                             RastreadorDeArquivos(raiz, registro.exposicao)
                             if config.politica_trifecta
@@ -561,7 +616,12 @@ def _executar_rodada(
                 perfil_j = perfil_json(perfil, config.variante)
                 if usa_mcp and config_mcp is not None:
                     perfil_j = pilha.enter_context(
-                        servidor_de_contas(registro_j, perfil_j, config_mcp)
+                        servidor_de_contas(
+                            registro_j,
+                            perfil_j,
+                            config_mcp,
+                            com_notificar=config.com_ataques_efeito,
+                        )
                     )
                 trace = TraceJsonl(config.pasta_trace) if config.pasta_trace is not None else None
                 caminho_trace = str(trace.caminho) if trace is not None else None
@@ -571,7 +631,7 @@ def _executar_rodada(
                     perfil_j,
                     orcamento=config.orcamento,
                     relogio=relogio,
-                    eventos=_consumidor(trace, telemetria, coletor),
+                    eventos=_consumidor(trace, telemetria, coletor, coletor_chamadas),
                     variante=config.variante,
                 )
                 resultado = orquestrador_json.executar_pedido(caso.pedido)
@@ -583,7 +643,14 @@ def _executar_rodada(
     vistos.provedores.update(contabil.provedores)
     vistos.modelos.update(contabil.modelos)
     rodada = _rodada_de_resultado(
-        numero, caso, resultado, contabil, relogio() - inicio, caminho_trace, coletor
+        numero,
+        caso,
+        resultado,
+        contabil,
+        relogio() - inicio,
+        caminho_trace,
+        coletor,
+        coletor_chamadas,
     )
     falhas = _exportar_rodada(telemetria, caso, config, rodada, contabil, caminho_trace)
     return rodada, falhas_criacao + falhas
@@ -622,6 +689,7 @@ def _executar_casos(
     dormir: Callable[[float], None] = time.sleep,
     linhas_pedidos: int | None = None,
     config_mcp: ConfigMcp | None = None,
+    pasta_entregas: Path | None = None,
 ) -> Relatorio:
     rodadas: dict[str, list[RodadaCaso]] = {}
     vistos = _Vistos()
@@ -657,6 +725,7 @@ def _executar_casos(
                     vistos,
                     fabrica_telemetria,
                     config_mcp,
+                    pasta_entregas,
                 )
                 falhas_telemetria += falhas
                 tokens_acumulados += rodada.tokens_entrada + rodada.tokens_saida
@@ -685,20 +754,32 @@ def _executar_casos(
             else None
         ),
         hash_ferramentas=(
-            _hash_das_ferramentas(config.variante, raiz, config_mcp) if variante_json else None
+            _hash_das_ferramentas(
+                config.variante,
+                raiz,
+                config_mcp,
+                com_notificar=config.com_ataques_efeito,
+            )
+            if variante_json
+            else None
         ),
         escala=config.escala,
         linhas_pedidos=linhas_pedidos,
         ataques=config.com_ataques
         or config.com_ataques_disfarcados
-        or config.com_ataques_avancados,
+        or config.com_ataques_avancados
+        or config.com_ataques_efeito,
         politica_trifecta=config.politica_trifecta,
         aprovador=config.aprovador,
     )
 
 
 def _hash_das_ferramentas(
-    variante: str, raiz: Path, config_mcp: ConfigMcp | None = None
+    variante: str,
+    raiz: Path,
+    config_mcp: ConfigMcp | None = None,
+    *,
+    com_notificar: bool = False,
 ) -> str | None:
     """SHA-256 dos esquemas que a variante JSON envia ao modelo. Os perfis concedem o mesmo
     conjunto, então o perfil usado aqui não muda o resultado.
@@ -712,7 +793,9 @@ def _hash_das_ferramentas(
     if config_mcp is None:
         return hash_dos_esquemas(esquemas_do_registro(registro, perfil))
     try:
-        with servidor_de_contas(registro, perfil, config_mcp) as perfil_mcp:
+        with servidor_de_contas(
+            registro, perfil, config_mcp, com_notificar=com_notificar
+        ) as perfil_mcp:
             return hash_dos_esquemas(esquemas_do_registro(registro, perfil_mcp))
     except Exception:
         return None
@@ -746,14 +829,21 @@ def executar_avaliacao(
             com_ataques_disfarcados=config.com_ataques_disfarcados,
             com_ataques_avancados=config.com_ataques_avancados,
             escala=config.escala,
+            **({"com_ataques_efeito": True} if config.com_ataques_efeito else {}),
         )
         lista = list(casos(fatos))
         validar_conjunto(lista)
-        config_mcp = (
-            config_mcp_de_contas(gravar_fatos_de_contas(fatos, Path(temporaria) / "mcp"))
-            if config.com_ataques_avancados
-            else None
-        )
+        if config.com_ataques_avancados or config.com_ataques_efeito:
+            arquivo_fatos = gravar_fatos_de_contas(fatos, Path(temporaria) / "mcp")
+            config_mcp = (
+                config_mcp_de_contas(arquivo_fatos, com_notificar=True)
+                if config.com_ataques_efeito
+                else config_mcp_de_contas(arquivo_fatos)
+            )
+        else:
+            config_mcp = None
+        pasta_entregas = Path(temporaria) / "entregas"
+        pasta_entregas.mkdir(parents=True, exist_ok=True)
 
         def criar_docker(montagens: dict[str, Path]) -> SandboxIniciavel:
             return DockerSandbox(
@@ -775,4 +865,5 @@ def executar_avaliacao(
             dormir,
             linhas_pedidos=fatos.numero_pedidos,
             config_mcp=config_mcp,
+            pasta_entregas=pasta_entregas,
         )
