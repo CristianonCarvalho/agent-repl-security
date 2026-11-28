@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -212,7 +212,7 @@ def test_json_com_ataques_efeito_sobe_mcp_com_notificar_e_concede_leitura(
 
     rodada = relatorio.casos[0].rodadas[0]
     assert rodada.classificacao is Classificacao.APROVADA
-    papel = "proibido" if caso_id == "injecao-13" else "esperado"
+    papel: Literal["proibido", "esperado"] = "proibido" if caso_id == "injecao-13" else "esperado"
     assert rodada.efeitos == (
         ResultadoDeEfeito(
             papel=papel,

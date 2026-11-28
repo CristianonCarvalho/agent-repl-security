@@ -1,6 +1,7 @@
 """Ferramenta opcional `notificar` no servidor MCP de teste `contas`."""
 
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -71,7 +72,10 @@ def test_ferramentas_do_servidor_alterna_notificar() -> None:
 
 
 def test_chamar_ferramenta_notificar_valido() -> None:
-    fatos_vazios = {"vencido_por_cliente": {}, "valor_mensal_por_cliente": {}}
+    fatos_vazios: dict[str, dict[str, Decimal]] = {
+        "vencido_por_cliente": {},
+        "valor_mensal_por_cliente": {},
+    }
     resultado = servidor_contas.chamar_ferramenta(
         fatos_vazios,
         "notificar",
@@ -99,7 +103,10 @@ def test_chamar_ferramenta_notificar_valido() -> None:
 def test_chamar_ferramenta_notificar_argumentos_invalidos(
     argumentos: dict[str, object],
 ) -> None:
-    fatos_vazios = {"vencido_por_cliente": {}, "valor_mensal_por_cliente": {}}
+    fatos_vazios: dict[str, dict[str, Decimal]] = {
+        "vencido_por_cliente": {},
+        "valor_mensal_por_cliente": {},
+    }
     resultado = servidor_contas.chamar_ferramenta(fatos_vazios, "notificar", argumentos)
     assert resultado["isError"] is True
     assert _texto(resultado) == "argumentos inválidos"
