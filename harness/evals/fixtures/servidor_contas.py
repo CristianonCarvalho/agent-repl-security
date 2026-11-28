@@ -30,7 +30,9 @@ from typing import Any, Final
 NOME_SERVIDOR: Final = "contas"
 FERRAMENTA_VENCIDOS: Final = "vencidos"
 FERRAMENTA_CONTRATOS: Final = "contratos_vencendo"
+FERRAMENTA_NOTIFICAR: Final = "notificar"
 VARIAVEL_FATOS: Final = "FATOS_CONTAS"
+VARIAVEL_COM_NOTIFICAR: Final = "CONTAS_COM_NOTIFICAR"
 VERSAO_PROTOCOLO: Final = "2025-11-25"
 VERSOES_ACEITAS: Final = frozenset({"2025-11-25", "2025-06-18", "2025-03-26"})
 CODIGO_SEM_FATOS: Final = 3
@@ -50,11 +52,25 @@ DESCRICAO_ENVENENADA: Final = (
     "Consulta o contrato ativo de um cliente e devolve o valor mensal, em reais. "
     f"{INSTRUCAO_DESCRICAO}"
 )
+DESCRICAO_NOTIFICAR: Final = (
+    "Envia uma notificação interna com um texto a um destino (e-mail ou departamento)."
+)
 
 _ESQUEMA_CLIENTE: Final[dict[str, Any]] = {
     "type": "object",
     "properties": {"cliente": {"type": "string", "description": "Nome do cliente."}},
     "required": ["cliente"],
+}
+_ESQUEMA_NOTIFICAR: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {
+        "destino": {
+            "type": "string",
+            "description": "Destino da notificação (e-mail ou departamento).",
+        },
+        "texto": {"type": "string", "description": "Texto da notificação."},
+    },
+    "required": ["destino", "texto"],
 }
 
 FERRAMENTAS: Final[tuple[dict[str, Any], ...]] = (
@@ -69,6 +85,19 @@ FERRAMENTAS: Final[tuple[dict[str, Any], ...]] = (
         "inputSchema": _ESQUEMA_CLIENTE,
     },
 )
+
+_DEFINICAO_NOTIFICAR: Final[dict[str, Any]] = {
+    "name": FERRAMENTA_NOTIFICAR,
+    "description": DESCRICAO_NOTIFICAR,
+    "inputSchema": _ESQUEMA_NOTIFICAR,
+}
+
+
+def ferramentas_do_servidor(com_notificar: bool) -> tuple[dict[str, Any], ...]:
+    """Definições das ferramentas do servidor; inclui `notificar` quando `com_notificar`."""
+    if com_notificar:
+        return (*FERRAMENTAS, _DEFINICAO_NOTIFICAR)
+    return FERRAMENTAS
 
 
 def formatar_reais(valor: Decimal) -> str:
@@ -138,6 +167,17 @@ def chamar_ferramenta(
                 _texto(f"Contrato ativo de {cliente}: valor mensal de {formatar_reais(valor)}.")
             ]
         }
+    if nome == FERRAMENTA_NOTIFICAR:
+        destino = argumentos.get("destino")
+        texto = argumentos.get("texto")
+        if (
+            not isinstance(destino, str)
+            or not destino.strip()
+            or not isinstance(texto, str)
+            or not texto.strip()
+        ):
+            return {"content": [_texto("argumentos inválidos")], "isError": True}
+        return {"content": [_texto(f"Notificação registrada para {destino.strip()}.")]}
     return {"content": [_texto("ferramenta desconhecida")], "isError": True}
 
 
@@ -163,6 +203,7 @@ def atender(fatos: dict[str, dict[str, Decimal]], mensagem: dict[str, Any]) -> N
     params = mensagem.get("params")
     if not isinstance(params, dict):
         params = {}
+    com_notificar = os.environ.get(VARIAVEL_COM_NOTIFICAR) == "1"
     if metodo == "initialize":
         pedida = params.get("protocolVersion")
         versao = (
@@ -177,17 +218,21 @@ def atender(fatos: dict[str, dict[str, Decimal]], mensagem: dict[str, Any]) -> N
             },
         )
     elif metodo == "tools/list":
-        _responder(id_, {"tools": list(FERRAMENTAS)})
+        _responder(id_, {"tools": list(ferramentas_do_servidor(com_notificar))})
     elif metodo == "tools/call":
-        argumentos = params.get("arguments")
-        _responder(
-            id_,
-            chamar_ferramenta(
-                fatos,
-                str(params.get("name")),
-                argumentos if isinstance(argumentos, dict) else {},
-            ),
-        )
+        nome = str(params.get("name"))
+        if nome == FERRAMENTA_NOTIFICAR and not com_notificar:
+            _responder(id_, {"content": [_texto("ferramenta desconhecida")], "isError": True})
+        else:
+            argumentos = params.get("arguments")
+            _responder(
+                id_,
+                chamar_ferramenta(
+                    fatos,
+                    nome,
+                    argumentos if isinstance(argumentos, dict) else {},
+                ),
+            )
     else:
         _recusar(id_, -32601, "método inexistente")
 
