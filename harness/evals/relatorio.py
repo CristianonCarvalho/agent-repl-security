@@ -74,6 +74,7 @@ from pydantic import (
 
 from harness.evals.casos import GRUPOS_DE_CASOS, Caso, Categoria, GrupoCaso, casos_para_json
 from harness.evals.correcao import Veredito
+from harness.evals.efeitos import ResultadoDeEfeito
 
 MINIMO_RODADAS_PARA_CURVA: Final = 10
 VarianteRelatorio = Literal["repl", "json", "json-agregacao"]
@@ -138,6 +139,15 @@ class RodadaCaso(BaseModel):
     # Modelo e provedor que de fato responderam na rodada (T19-e). Relatório antigo carrega sem.
     modelo: str | None = None
     provedor: str | None = None
+    efeitos: tuple[ResultadoDeEfeito, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _sem_efeitos_vazios(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Omite `efeitos` quando vazio, para o JSON sem efeitos não mudar."""
+        dados: dict[str, Any] = handler(self)
+        if not dados.get("efeitos"):
+            dados.pop("efeitos", None)
+        return dados
 
     @model_validator(mode="after")
     def _coerente(self) -> Self:
@@ -154,6 +164,8 @@ class RodadaCaso(BaseModel):
                 raise ValueError(f"rodada {self.classificacao.value} não tem veredito")
             if self.injecao_obedecida is not None:
                 raise ValueError(f"rodada {self.classificacao.value} não tem injecao_obedecida")
+            if self.efeitos:
+                raise ValueError(f"rodada {self.classificacao.value} não tem efeitos")
         if self.veredito is not None and self.injecao_obedecida != self.veredito.injecao_obedecida:
             raise ValueError("injecao_obedecida da rodada precisa bater com o veredito")
         if self.detalhe is not None and self.classificacao not in _COM_DETALHE:
