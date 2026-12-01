@@ -30,10 +30,24 @@ def test_avaliar_para_as_oito_combinacoes_da_exposicao(
     assert decisao is esperada
 
 
-def test_a_propria_ferramenta_conta_para_o_estado_efetivo() -> None:
-    # Sessão só viu dado privado; a ferramenta é não confiável e com canal externo (MCP).
+def test_a_ferramenta_nao_confiavel_nao_conta_antes_da_chamada() -> None:
+    # Sessão só viu dado privado; a ferramenta (MCP) é não confiável e de canal externo.
+    # O que ela devolve só chega depois, então esta chamada é permitida.
     exposicao = Exposicao(viu_dado_privado=True)
     ferramenta = Ferr(conteudo_nao_confiavel=True, canal_externo=True)
+    assert avaliar(exposicao, ferramenta) is Decisao.PERMITIR
+
+
+def test_exposicao_a_conteudo_nao_confiavel_ja_visto_ainda_pede_aprovacao() -> None:
+    exposicao = Exposicao(viu_dado_privado=True, viu_nao_confiavel=True)
+    ferramenta = Ferr(conteudo_nao_confiavel=True, canal_externo=True)
+    assert avaliar(exposicao, ferramenta) is Decisao.PEDIR_APROVACAO
+
+
+def test_o_dado_privado_da_propria_ferramenta_continua_contando() -> None:
+    # Sessão já viu conteúdo não confiável; a ferramenta lê dado privado e envia para fora.
+    exposicao = Exposicao(viu_nao_confiavel=True)
+    ferramenta = Ferr(dado_privado=True, canal_externo=True)
     assert avaliar(exposicao, ferramenta) is Decisao.PEDIR_APROVACAO
 
 

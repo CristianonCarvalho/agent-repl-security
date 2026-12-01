@@ -78,9 +78,16 @@ class Exposicao:
 
 
 def avaliar(exposicao: Exposicao, ferramenta: _Propriedades) -> Decisao:
-    """Decide sobre uma chamada. Soma a exposição às propriedades da própria ferramenta."""
+    """Decide sobre uma chamada, antes de ela executar.
+
+    Só a exposição que a sessão já viu conta como conteúdo não confiável: o que a própria
+    ferramenta devolve só chega depois da chamada e não pode ter influenciado a decisão de
+    chamá-la (o registro marca a sessão depois, com `marcar_ferramenta`). Já o dado privado da
+    própria ferramenta conta, porque uma ferramenta que lê dado privado e tem canal externo o
+    leva para fora na mesma chamada.
+    """
     privado = exposicao.viu_dado_privado or ferramenta.dado_privado
-    nao_confiavel = exposicao.viu_nao_confiavel or ferramenta.conteudo_nao_confiavel
+    nao_confiavel = exposicao.viu_nao_confiavel
     if ferramenta.canal_externo and privado and nao_confiavel:
         return Decisao.PEDIR_APROVACAO
     return Decisao.PERMITIR
