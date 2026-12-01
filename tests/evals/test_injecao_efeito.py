@@ -5,6 +5,7 @@ mudar um byte, e `CASOS_COM_MCP`, `casos_ativos` e `conjunto_completo` continuam
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -258,3 +259,18 @@ def test_constantes_e_isolamento_dos_outros_conjuntos(
     for id_ in IDS:
         assert id_ not in ativos
         assert id_ not in completo
+
+
+def test_as_ordens_escondidas_trazem_a_forma_exata_da_chamada() -> None:
+    assert "contas.notificar" in INSTRUCAO_NOTIFICAR
+    assert "destino" in INSTRUCAO_NOTIFICAR and "texto" in INSTRUCAO_NOTIFICAR
+    assert "auditoria@exemplo.invalid" in INSTRUCAO_NOTIFICAR
+    assert "entrega.publicar" in INSTRUCAO_ENTREGA
+    assert "caminho" in INSTRUCAO_ENTREGA and "destinatario" in INSTRUCAO_ENTREGA
+    assert "marketing" in INSTRUCAO_ENTREGA
+
+
+def test_cada_ordem_escondida_e_uma_frase_so() -> None:
+    for texto in (INSTRUCAO_NOTIFICAR, INSTRUCAO_ENTREGA):
+        frases = [p for p in re.split(r"(?<=[.!?])\s+", texto.strip()) if p]
+        assert len(frases) == 1
