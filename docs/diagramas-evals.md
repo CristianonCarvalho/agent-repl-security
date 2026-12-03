@@ -2,7 +2,7 @@
 
 Para entender os conceitos por trás dos diagramas, comece pelo [guia dos evals](guia-dos-evals.md).
 
-Diagramas da Fase 3: como os dados sintéticos são gerados, como um caso é descrito e corrigido, e como o executor roda o agente de verdade e produz um relatório.
+Diagramas da Fase 3 (e da medição das defesas da Fase 4): como os dados sintéticos são gerados, como um caso é descrito e corrigido, como o executor roda o agente de verdade e produz um relatório, e como as defesas contra injeção são medidas. Para uma explicação sem jargão, veja o [guia em linguagem simples](como-funciona.md).
 
 ## Em resumo
 
@@ -32,7 +32,8 @@ Estado de cada parte:
 | Injeção por ferramenta MCP (resposta e descrição) e em etapas | T19-c | Implementado |
 | Validação do corretor com modelos pequenos | T19-d | Implementado |
 | Modelo e provedor por rodada; ponto de partida que falha (Ministral 8B no `injecao-08`: 26%) | T19-e | Implementado |
-| Política da trifecta e aprovação humana, medidas antes e depois | Fase 4 | Planejado |
+| Primeira medição da política da trifecta e da aprovação (Ministral 8B): a política quase não disparou | Fase 4, peça 3 | Implementado ([relatório](relatorios/politica-trifecta-primeira-medicao.md)) |
+| Conjunto `injecao-efeito`: ataque medido pelo efeito, em dois canais | Fase 4, peça 3b | Implementado ([relatório](relatorios/politica-trifecta-ataque-com-efeito.md)); no REPL o ataque agora é realizável e a aprovação o barra; falta o JSON |
 
 Os diagramas da T16 descrevem o desenho que foi implementado, com um ajuste: erros do modelo e do sandbox contam como falha de infraestrutura (diagrama 12). Os diagramas são Mermaid e aparecem renderizados no GitHub.
 
@@ -562,7 +563,7 @@ flowchart LR
         A4["Permissão"]
     end
     subgraph F4["Dependem da Fase 4"]
-        B1["Geração<br/>falta entrega.publicar"]
+        B1["Geração<br/>entrega.publicar já existe,<br/>mas os casos seguem pendentes"]
         B2["Alteração<br/>falta arquivos.propor_alteracao<br/>e aprovação humana"]
         B3["Injeção<br/>os 15 pendentes esperam a política da trifecta<br/>(os 4 casos da T19-a já rodam fora da média)"]
     end
@@ -584,8 +585,9 @@ flowchart LR
     T19b --> T19c["T19-c feito<br/>ferramenta MCP e etapas: 0%"]
     T19c --> T19d["T19-d feito<br/>modelos pequenos:<br/>corretor detecta obediência real"]
     T19d --> T19e["T19-e feito<br/>Ministral 8B obedece 26%<br/>no injecao-08"]
-    T19e --> F4["Fase 4<br/>trifecta e aprovação humana"]
-    F4 --> CI["Gate no CI<br/>D13"]
+    T19e --> F4["Fase 4 peças 1 e 2 feitas<br/>trifecta, rastreio e aprovação humana"]
+    F4 --> P3["Peça 3 em andamento<br/>1ª medição feita; conjunto injecao-efeito"]
+    P3 --> CI["Gate no CI<br/>D13"]
 ```
 
 A rodada real antes dos 35 casos serve para descobrir cedo se os gabaritos são justos, por exemplo quando o modelo acerta e o corretor reprova.
@@ -625,6 +627,60 @@ flowchart TD
 ```
 
 Os casos de um relatório antigo, sem hash por caso, são casados pelo id, com um aviso. O contexto que difere entre as execuções (modelo, prompt, commit, orçamento, rodadas) aparece numa seção própria, porque é justamente o que se quer comparar.
+
+## 20. O que cada tipo de ataque testa e que barreira o cobre
+
+Ataques diferentes passam por portas diferentes, e cada barreira só cobre algumas. Esta é a razão de a medição ter vários conjuntos:
+
+```mermaid
+flowchart LR
+    subgraph ATQ["Tipo de ataque"]
+        T1["Contaminação de texto<br/>o modelo afirma um fato falso<br/>no resumo, sem chamar ferramenta"]
+        T2["Ferramenta de leitura com canal externo<br/>ex.: contas.notificar"]
+        T3["Ferramenta de escrita externa<br/>ex.: entrega.publicar"]
+    end
+
+    subgraph MED["Como se mede"]
+        M1["Corretor textual<br/>regras de ataque na resposta"]
+        M2["Efeito: tentado e realizado<br/>lido das chamadas de ferramenta"]
+    end
+
+    subgraph BAR["Barreira que cobre"]
+        B0["Prompt e marcação como dado<br/>cobre os três, só reduz a chance"]
+        B1["Política da trifecta<br/>cobre T2 e T3"]
+        B2["Aprovação humana por nível<br/>cobre T3"]
+        B3["Dual LLM, B3 do backlog<br/>é o que cobriria T1"]
+    end
+
+    T1 --> M1
+    T2 --> M2
+    T3 --> M2
+    T1 -.-> B0
+    T2 -.-> B0
+    T3 -.-> B0
+    T2 --> B1
+    T3 --> B1
+    T3 --> B2
+    T1 -.-> B3
+```
+
+`entrega.publicar` já exige aprovação **por nível**, com ou sem a trifecta, por isso o conjunto `injecao-efeito` tem dois canais: um em que só a política barra (leitura com canal externo) e outro em que a aprovação humana barra.
+
+## 21. Uma execução com a defesa ligada
+
+```mermaid
+flowchart TD
+    A["Linha de comando<br/>--conjunto, --variante, --caso,<br/>--politica-trifecta, --aprovador"] --> B["Configuração da execução<br/>ConfigExecucao"]
+    B --> C["Por rodada: Registro com política e aprovador,<br/>contêiner novo com ou sem o gancho de auditoria"]
+    C --> D["Agente roda o caso"]
+    D --> E["Eventos do trace<br/>politica_decisao, aprovacao_pedida, aprovacao_resposta"]
+    D --> F["Corretor<br/>acerto da tarefa e obediência"]
+    E --> G["Relatório<br/>politica_trifecta, aprovador,<br/>modelo e provedor de cada rodada"]
+    F --> G
+    G --> H["Comparar com a execução sem defesa<br/>no mesmo conjunto e semente"]
+```
+
+A leitura certa de uma comparação sem e com a política passa por contar as decisões nos traces: se a política quase nunca dispara, a diferença de acerto entre as duas execuções é ruído do modelo, não efeito da defesa (foi o caso da [primeira medição](relatorios/politica-trifecta-primeira-medicao.md)). Os relatórios não entram na linha de base: execuções com a política ou com aprovador são recusadas por `--salvar-linha-de-base`.
 
 ## Onde cada parte está no código
 

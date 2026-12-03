@@ -1,6 +1,6 @@
 # Ferramentas, MCP e permissões
 
-Diagramas de como o harness chama ferramentas, liga servidores MCP e decide o que cada perfil pode ver e executar. Descrevem o código da Fase 1 e da Fase 2 (T1 a T13). A aprovação humana e a política contra a *lethal trifecta* são da Fase 4 e ainda não existem.
+Diagramas de como o harness chama ferramentas, liga servidores MCP e decide o que cada perfil pode ver e executar. Descrevem o código das Fases 1 e 2 (T1 a T13) e as peças 1 e 2 da Fase 4: a política contra a *lethal trifecta* (opcional, `--politica-trifecta`) e a aprovação humana por terminal. Para uma explicação sem jargão, veja o [guia em linguagem simples](como-funciona.md).
 
 Os diagramas são Mermaid e aparecem renderizados no GitHub.
 
@@ -140,10 +140,10 @@ flowchart TB
     E["E. Limite de resultado<br/>1 MiB por chamada"]
     F["F. Observação não confiável<br/>saida_nao_confiavel com neutralização"]
 
-    FUT["Ainda não existe (Fase 4)<br/>aprovação humana para escrita<br/>política contra a lethal trifecta"]
+    G["G. Política da trifecta e aprovação humana<br/>só quando há aprovador ou a política está ligada<br/>Fase 4, D15 e D16"]
 
     PED --> A --> B --> C --> D --> E --> F
-    C -.-> FUT
+    C --> G
 ```
 
 ## 6. Decisão do despachante, passo a passo
@@ -156,9 +156,15 @@ flowchart TD
     EXI -- "não" --> E1["erro: a ferramenta não existe<br/>(mesma mensagem para as duas causas)<br/>a função nunca é chamada"]
     EXI -- "sim" --> ARG{"Os argumentos<br/>são válidos?"}
     ARG -- "não" --> E2["erro: argumentos inválidos"]
-    ARG -- "sim" --> NIV{"O nível é LEITURA?"}
-    NIV -- "não" --> E3["erro: exige aprovação humana,<br/>que ainda não existe"]
-    NIV -- "sim" --> EXE["executa a função da ferramenta"]
+    ARG -- "sim" --> MOT{"Precisa de aprovação?<br/>o nível não é LEITURA<br/>ou a política da trifecta pede"}
+    MOT -- "não" --> EXE["executa a função da ferramenta"]
+    MOT -- "sim" --> APR{"Há aprovador<br/>configurado?"}
+    APR -- "não" --> E3["erro: exige aprovação humana<br/>ou recusado pela política de segurança"]
+    APR -- "sim" --> MON["a ferramenta valida e monta o pedido<br/>só com fatos medidos pelo host<br/>(erro aqui não incomoda a pessoa)"]
+    MON --> PER{"A pessoa aprova<br/>dentro do prazo?"}
+    PER -- "recusa" --> E6["erro: recusada pela pessoa responsável"]
+    PER -- "expira" --> E7["erro: a aprovação não chegou a tempo"]
+    PER -- "aprova" --> EXE
     EXE --> EXC{"A função levantou<br/>exceção?"}
     EXC -- "sim" --> E4["erro genérico<br/>(sem caminhos nem detalhes do host)"]
     EXC -- "não" --> TAM{"O resultado cabe em JSON<br/>e em até 1 MiB?"}

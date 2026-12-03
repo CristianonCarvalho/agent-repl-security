@@ -2,7 +2,7 @@
 
 Diagramas do sistema de defesa do harness: onde estão as fronteiras de confiança, o que cada camada impede, e o que ainda falta. Complementam os diagramas de [ferramentas, MCP e permissões](diagramas-ferramentas-e-permissoes.md), que cobrem o registro e as concessões.
 
-Os diagramas descrevem o código das Fases 1 e 2 (T1 a T13). O que é da Fase 4 (aprovação humana, política contra a *lethal trifecta*, rastreio de arquivos abertos, gVisor) aparece marcado como **planejado** e ainda não existe.
+Os diagramas descrevem o código das Fases 1 a 3 e das peças 1 e 2 da Fase 4: a política contra a *lethal trifecta*, o rastreio de arquivos abertos, a aprovação humana por terminal e `entrega.publicar`. O que ainda não existe (gVisor, aprovação por painel web ou fila, `propor_alteracao` com versionamento, CI de segurança) aparece marcado como **planejado**. Para uma explicação sem jargão, comece pelo [guia em linguagem simples](como-funciona.md).
 
 Premissa do projeto: o código escrito pelo modelo é hostil, e tudo que ele lê (dados, resultados de ferramentas, saídas) pode conter instruções de um atacante. Por isso a defesa não depende de o modelo se comportar.
 
@@ -77,7 +77,7 @@ flowchart TB
         D5["Concessões por perfil:<br/>negada responde como inexistente"]
         D6["Timeout por célula, orçamento,<br/>limites de memória, processos e saída"]
         D7["Segredos fora do sandbox e do MCP,<br/>erros genéricos"]
-        D8["Nível da ferramenta:<br/>escrita externa recusada"]
+        D8["Nível da ferramenta:<br/>escrita externa exige aprovação humana"]
     end
 
     A1 --> D1
@@ -93,7 +93,7 @@ flowchart TB
     D2 -. "se falhar" .-> E2["Filtro por departamento<br/>dentro da ferramenta"]
     D3 -. "se falhar" .-> E3["Sem ferramenta de escrita:<br/>o dano é limitado"]
     D5 -. "se falhar" .-> E5["Validação de argumentos"]
-    D8 -. "se falhar" .-> E8["Aprovação humana<br/>(planejado, Fase 4)"]
+    D8 -. "se falhar" .-> E8["Política da trifecta<br/>e aprovador que recusa"]
 ```
 
 ## 3. Endurecimento do contêiner
@@ -201,7 +201,7 @@ A defesa de verdade contra injeção não é o modelo recusar. É o raio de aç�
 
 ## 7. A *lethal trifecta*
 
-O risco grave nasce quando uma mesma sessão combina três coisas. A política que recusa a combinação é **planejada** (Fase 4). Hoje o que protege é manter o raio pequeno.
+O risco grave nasce quando uma mesma sessão combina três coisas. A política que barra a combinação existe desde a peça 1 da Fase 4 e fica **desligada por padrão** (`--politica-trifecta`). Além dela, o que protege é manter o raio pequeno.
 
 ```mermaid
 flowchart TB
@@ -215,21 +215,21 @@ flowchart TB
     U --> T
     C --> T
 
-    subgraph HOJE["Hoje (Fases 1 e 2)"]
+    subgraph BASE["Sempre, mesmo sem a política"]
         H1["Sandbox sem rede:<br/>o código não tem canal externo próprio"]
         H2["Escrita externa recusada pelo despachante"]
         H3["MCP só com ferramentas de leitura concedidas"]
         H4["Ferramentas declaram as propriedades,<br/>o catálogo traz a flag de confiança"]
     end
 
-    subgraph PLAN["Planejado (Fase 4)"]
-        F1["Host registra os arquivos que a sessão abriu"]
-        F2["Abrir arquivo externo marca a sessão como exposta"]
-        F3["Política recusa a combinação<br/>ou exige aprovação humana"]
+    subgraph POL["Com --politica-trifecta (Fase 4)"]
+        F1["Gancho de auditoria avisa o host<br/>de cada arquivo aberto sob /dados"]
+        F2["Abrir arquivo externo marca a sessão<br/>como exposta a conteúdo não confiável"]
+        F3["Política pede aprovação humana<br/>ou recusa a combinação"]
     end
 
-    T -.-> HOJE
-    T -.-> PLAN
+    T -.-> BASE
+    T -.-> POL
 ```
 
 Fluxo do rastreio de arquivos abertos e da política da trifecta em execução:
@@ -352,22 +352,26 @@ flowchart LR
         a3["Verificação estática, falha fechada"]
         a4["Envelope não confiável com neutralização"]
         a5["Concessões por perfil, negar por padrão"]
-        a6["Níveis de ferramenta, escrita externa recusada"]
+        a6["Níveis de ferramenta, escrita externa exige aprovação"]
         a7["Limites, orçamentos e prazos"]
         a8["Reinício controlado do REPL"]
         a9["Segredos fora do sandbox e do MCP"]
         a10["FINAL com fontes obrigatórias"]
         a11["Trace JSONL por pedido"]
+        a12["Política da trifecta e rastreio de arquivos, D15"]
+        a13["Aprovação humana por terminal, D16"]
+        a14["entrega.publicar com validação no host"]
+        a15["Espera humana fora do prazo da célula, D17"]
+        a16["Leitura de /saida por exec, D18"]
+        a17["Ataques de injeção plantados nas avaliações"]
     end
 
     subgraph FALTA["Planejado"]
-        b1["Aprovação humana com diff e versionamento"]
-        b2["Política contra a lethal trifecta"]
-        b3["Rastreio de arquivos abertos, flag de confiança"]
-        b4["gVisor, em VPS Linux"]
-        b5["Espera por aprovação com timeout próprio, D12"]
-        b6["Ataques de injeção plantados nas avaliações, Fase 3"]
-        b7["SAST e CI de segurança"]
+        b1["Aprovação por painel web ou fila"]
+        b2["propor_alteracao com diff e versionamento"]
+        b3["gVisor, em VPS Linux"]
+        b4["SAST e CI de segurança"]
+        b5["Corrigir a regra da política e tornar o ataque com efeito realizável"]
     end
 
     FEITO -.-> FALTA
@@ -397,6 +401,66 @@ sequenceDiagram
     R-->>C: devolve resultado com espera_s (crédito de prazo da célula)
 ```
 
+## 13. O pedido de aprovação: só fatos medidos
+
+A pessoa que aprova nunca lê texto escrito pelo modelo. O host monta o pedido com o que ele mesmo mediu, e limpa cada valor antes de mostrar (D16):
+
+```mermaid
+flowchart LR
+    subgraph MOD["Controlado pelo modelo"]
+        M1["caminho do arquivo"]
+        M2["destinatário"]
+    end
+
+    subgraph HST["Medido pelo host"]
+        H1["nome conferido contra um padrão seguro"]
+        H2["destinatário na lista de departamentos"]
+        H3["tamanho em KiB"]
+        H4["hash SHA-256 do conteúdo lido"]
+        H5["tipo pela extensão permitida"]
+    end
+
+    M1 --> H1
+    M2 --> H2
+    H1 --> P["PedidoDeAprovacao<br/>linhas rótulo e valor"]
+    H2 --> P
+    H3 --> P
+    H4 --> P
+    H5 --> P
+    P --> L["limpar_para_exibicao<br/>sem controle, sem ANSI, até 200 caracteres"]
+    L --> A(["Pessoa no terminal<br/>aprova s ou recusa"])
+```
+
+Um nome de arquivo hostil (com quebra de linha ou escapes) é recusado pela regra do caminho antes de chegar à pessoa, e qualquer coisa que passe é limpa por `limpar_para_exibicao`.
+
+## 14. A espera humana e o prazo da célula (D17)
+
+O limite de 30 s da célula não pode correr enquanto uma pessoa decide. O host avisa o sandbox quando a espera começa e termina; enquanto ela está aberta, o prazo da célula cresce:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Célula (thread do REPL)
+    participant P as Ponte (sandbox)
+    participant R as Run_cell (relógio da célula)
+    participant H as Host (Registro)
+    participant A as Pessoa
+
+    C->>P: tools.entrega.publicar(...)
+    P->>H: tool_call
+    H->>P: EsperaHumana(ativa=true)
+    Note over P,R: a Ponte abre a espera e<br/>credito_s passa a crescer em tempo real
+    H->>A: pedido de aprovação
+    R->>R: a cada 50 ms recalcula o prazo:<br/>início + limite + credito_s
+    A-->>H: aprova depois de 1,5 s
+    H->>P: EsperaHumana(ativa=false)
+    Note over P: fecha o intervalo e soma ao crédito
+    H-->>P: tool_result (com espera_s, usado só pelo host)
+    P-->>C: resultado
+```
+
+O mesmo `espera_s` serve ao host para estender o próprio prazo e para descontar a espera do orçamento de tempo do pedido. A espera tem teto de 120 s; passou, vale `EXPIRADO` (recusa). Antes desta mensagem, o crédito só chegava junto com a resposta, e a célula era interrompida antes (história na [D17](adr/D17-espera-humana-nao-conta-no-prazo.md)).
+
 ## Onde cada parte está no código
 
 | Assunto | Arquivo |
@@ -413,3 +477,11 @@ sequenceDiagram
 | Cliente OpenRouter, prazo e erros genéricos | [`harness/llm/openrouter.py`](../harness/llm/openrouter.py) |
 | Subprocessos MCP e ambiente mínimo | [`harness/host/mcp/`](../harness/host/mcp/) |
 | Decisões (conteúdo não confiável, ponte, concessões) | [`docs/adr/`](adr/README.md) |
+| Política da trifecta, exposição e rastreador de arquivos | [`harness/host/politica.py`](../harness/host/politica.py) |
+| Flag de confiança dos arquivos (manifesto) | [`harness/host/confianca.py`](../harness/host/confianca.py) |
+| Interface do aprovador e pedido de aprovação | [`harness/host/aprovacao.py`](../harness/host/aprovacao.py) |
+| `entrega.publicar` | [`harness/host/tools/entrega.py`](../harness/host/tools/entrega.py) |
+| Gancho de auditoria dentro do sandbox | [`harness/sandbox/rastreio.py`](../harness/sandbox/rastreio.py) |
+| Mensagens `ArquivoAberto` e `EsperaHumana` da ponte | [`harness/sandbox/protocol.py`](../harness/sandbox/protocol.py) |
+| Crédito de prazo e espera na ponte | [`harness/sandbox/tools_client.py`](../harness/sandbox/tools_client.py) |
+| Leitura de `/saida` por exec | [`harness/sandbox/docker_sandbox.py`](../harness/sandbox/docker_sandbox.py) |

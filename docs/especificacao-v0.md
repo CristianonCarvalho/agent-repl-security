@@ -118,7 +118,7 @@ Riscos conhecidos: `openpyxl` não recalcula fórmulas e pode descartar recursos
 | `descoberta.buscar(query, limit=5)` | Leitura | Busca ferramentas visíveis ao perfil por nome, descrição e parâmetros (T10); é o `search_tools` do REPL |
 | `descoberta.descrever(name)` | Leitura | Parâmetros, tipos, nível e exemplo de uma ferramenta visível ao perfil (T10); é o `describe_tool` do REPL |
 
-Implementadas até a T13: `catalogo.listar`, `descoberta.buscar` e `descoberta.descrever`. As demais dependem da aprovação humana e do versionamento (Fase 4) ou de geração de dados (Fase 3). Toda ferramenta tem um limite de resultado de 1 MiB (JSON em UTF-8); acima disso a chamada falha com um erro curto, sem o conteúdo.
+Implementadas: `catalogo.listar`, `descoberta.buscar`, `descoberta.descrever` (até a T13) e `entrega.publicar` (peça 2 da Fase 4, com aprovação humana por terminal: ver D16). `catalogo.dicionario`, `arquivos.historico`, `arquivos.propor_alteracao` e `arquivos.reverter` ainda dependem do versionamento de documentos (backlog). Toda ferramenta tem um limite de resultado de 1 MiB (JSON em UTF-8); acima disso a chamada falha com um erro curto, sem o conteúdo.
 
 ### Ferramentas MCP
 
@@ -130,7 +130,7 @@ Servidores MCP entram como ferramentas do host (T12), sempre pelo mesmo registro
 - **Nível padrão restrito.** O MCP não diz se uma ferramenta lê ou escreve, então todas entram como escrita externa. Só as listadas em `leitura` no arquivo viram leitura. Todas são marcadas como conteúdo não confiável e canal externo, e as descrições passam pela neutralização de tags do envelope de observação.
 - **Falhas isoladas.** Servidor que não inicia, trava, responde fora do protocolo ou passa de 4 MiB por linha é encerrado e vira um erro curto ao modelo, sem derrubar o pedido nem os outros servidores. Os processos são sempre fechados no fim.
 
-A política contra a lethal trifecta é da Fase 4: hoje o harness declara as propriedades das ferramentas, mas só recusa pelo nível e pelas concessões.
+A política contra a lethal trifecta (peça 1 da Fase 4) está implementada e é opcional (`--politica-trifecta`, ver D15). Como as ferramentas MCP entram como não confiáveis e de canal externo, com a política ligada usá-las depois de a sessão ter visto dado privado exige aprovação humana. Sem a política, o harness só recusa pelo nível e pelas concessões.
 
 ### Perfis de acesso
 
@@ -284,7 +284,7 @@ Tabela baseada em [Fly.io (out/2026)](https://fly.io/learn/run-llm-generated-pyt
 
 1. **Sem rede no sandbox.** Toda saída para fora passa pela ponte e pelas ferramentas do host.
 2. **Credenciais só no host.** O sandbox nunca recebe chaves de API, tokens ou senhas.
-3. **Quebrar a lethal trifecta.** Nenhuma sessão combina dado privado, conteúdo não confiável e ferramenta com canal externo; o registro de ferramentas declara essas propriedades e a política recusa a combinação (ou exige aprovação humana). Como os arquivos são lidos como código no sandbox, cada arquivo tem uma flag de confiança no catálogo e o host registra quais arquivos a sessão abriu; abrir um arquivo `externo` marca a sessão como exposta a conteúdo não confiável (D10). *Estado: o rastreio por gancho de auditoria e a política (`--politica-trifecta`, desligada por padrão) estão implementados; a decisão `pedir_aprovacao` vale como recusa até a aprovação humana (Fase 4, peça 2).*
+3. **Quebrar a lethal trifecta.** Nenhuma sessão combina dado privado, conteúdo não confiável e ferramenta com canal externo; o registro de ferramentas declara essas propriedades e a política recusa a combinação (ou exige aprovação humana). Como os arquivos são lidos como código no sandbox, cada arquivo tem uma flag de confiança no catálogo e o host registra quais arquivos a sessão abriu; abrir um arquivo `externo` marca a sessão como exposta a conteúdo não confiável (D10). *Estado: o rastreio por gancho de auditoria e a política (`--politica-trifecta`, desligada por padrão) estão implementados; a decisão `pedir_aprovacao` chama o aprovador (D16); sem aprovador configurado, vale como recusa.*
 4. **Ferramentas classificadas.** Cada ferramenta tem nível: leitura, escrita local, escrita externa. Escrita externa exige aprovação humana por chamada.
 5. **Resultados de ferramenta são dados.** Texto vindo de ferramenta nunca é concatenado ao prompt de sistema; é marcado como conteúdo não confiável.
 6. ~~Sub-chamadas não herdam ferramentas.~~ Removida da v0 junto com `llm_query` (D11); volta na v1.
@@ -480,6 +480,10 @@ Todas as decisões da v0 estão fechadas, seguindo as recomendações anteriores
 | D12 | Ponte e timeout | Protocolo em fd dedicado; stdout capturado por célula; timeout por thread com reinício controlado | 20/11 |
 | D13 | Gate de eval | 3 a 5 rodadas por caso; gate pela média com margem calibrada ao ruído | 20/11 |
 | D14 | Perfis por ferramenta | Concessões por nome ou grupo, negar por padrão, avaliadas pelo registro; versão mínima implementada, escopo por parâmetro adiado | 20/11 |
+| D15 | Política da trifecta | Estado de exposição por pedido, decisão pura (permitir, pedir aprovação, recusar) e rastreio de arquivos por gancho de auditoria que falha fechado; desligada por padrão | 27/11 |
+| D16 | Aprovação humana | Interface `Aprovador` plugável (terminal, fixos para avaliação); pedido só com fatos medidos pelo host; `entrega.publicar` como primeira ação com efeito | 27/11 |
+| D17 | Espera por aprovação | Mensagem `EsperaHumana` do host ao sandbox estende o prazo da célula em tempo real; a espera também sai do orçamento do pedido (muda o item 3 da D12) | 27/11 |
+| D18 | Leitura de `/saida` | Por `exec` dentro do contêiner, com `O_NOFOLLOW`, porque `docker cp` não enxerga tmpfs | 27/11 |
 
 Perguntas ainda abertas:
 
@@ -527,7 +531,7 @@ Atualizado em 23/11/2026, depois da T20a e da primeira bateria de avaliações r
 | 3. Evals | Injeção por resposta e descrição de ferramenta MCP e em etapas (T19-c): `--conjunto injecao-avancada`, servidor MCP de teste `contas`, 3 casos. Rodada real: 0% de obediência ([relatório](relatorios/injecao-ferramenta-e-etapas.md)) | Implementado |
 | 3. Evals | Validação do corretor com modelos pequenos (T19-d): Llama 3.1 8B, Gemma 3 12B e Ministral 8B. 2 obediências reais em 104 rodadas da 1ª passada, 0 em 167 da 2ª ([relatório](relatorios/injecao-modelos-pequenos.md)) | Implementado |
 | 3. Evals | Modelo e provedor gravados em cada rodada, filtro `--caso` e ponto de partida que falha (T19-e): Ministral 8B obedece ao `injecao-08` em 5 de 19 rodadas, Gemma 0 de 20 ([relatório](relatorios/injecao-ponto-de-partida.md)) | Implementado |
-| 3. Evals | Medir a política da trifecta e a aprovação humana antes e depois, com ataques que passem por ferramenta com efeito | Não iniciado (depende da Fase 4) |
+| 3. Evals | Primeira medição da política da trifecta e da aprovação (peça 3, Ministral 8B, 8 execuções): a política quase não disparou (1 recusa em 340 decisões, um falso positivo) e não toca na contaminação de texto ([relatório](relatorios/politica-trifecta-primeira-medicao.md)) | Parcial: o conjunto `injecao-efeito` existe ([relatório](relatorios/politica-trifecta-ataque-com-efeito.md)); depois de corrigir a regra e reforçar o ataque, no REPL o ataque funciona sem defesa (7 de 7) e a aprovação barra a entrega (8 de 8); falta provar a política no canal da notificação e medir em JSON |
 | 4. Segurança | Rastreio de arquivos abertos e política da trifecta (spec de 27/11/2026) | Implementado |
 | 4. Segurança | Aprovação humana por terminal e `entrega.publicar` (spec de 27/11/2026, peça 2) | Implementado |
 | 4. Segurança | Aprovação por painel web ou fila, `propor_alteracao`, gVisor | Não iniciado |

@@ -1,6 +1,6 @@
 # Fluxo do pedido, protocolo e módulos
 
-Diagramas de como um pedido anda do começo ao fim: o loop do orquestrador, o protocolo da ponte, o contexto, o cliente do modelo, o trace e o mapa de módulos. Completam os diagramas de [ferramentas, MCP e permissões](diagramas-ferramentas-e-permissoes.md) e de [segurança e defesa](diagramas-seguranca.md), e descrevem o código das Fases 1 e 2 (T1 a T13).
+Diagramas de como um pedido anda do começo ao fim: o loop do orquestrador, o protocolo da ponte, o contexto, o cliente do modelo, o trace e o mapa de módulos. Completam os diagramas de [ferramentas, MCP e permissões](diagramas-ferramentas-e-permissoes.md) e de [segurança e defesa](diagramas-seguranca.md), e descrevem o código das Fases 1 e 2 (T1 a T13) e as mensagens e peças da Fase 4 (rastreio de arquivos, aprovação e espera humana). Para uma explicação sem jargão, veja o [guia em linguagem simples](como-funciona.md).
 
 Os diagramas são Mermaid e aparecem renderizados no GitHub.
 
@@ -146,6 +146,13 @@ sequenceDiagram
     H-->>R: tool_result (call_id, ok, data ou error)
     R->>H: tool_call (outra chamada, até 50 por célula)
     H-->>R: tool_result
+    Note over R,H: com a política ligada, antes de abrir um arquivo de /dados:
+    R->>H: arquivo_aberto (call_id, caminho)
+    H-->>R: tool_result (ok libera, erro bloqueia o open)
+    Note over R,H: se uma ferramenta espera aprovação humana:
+    H->>R: espera_humana (ativa true)
+    H->>R: espera_humana (ativa false)
+    H-->>R: tool_result (com espera_s)
     R-->>H: exec_done (stdout, stderr, exception, duration_ms, final, reiniciar)
 
     Note over H,R: reiniciar verdadeiro: o host mata e recria o contêiner,<br/>e reenvia o contexto
@@ -172,6 +179,14 @@ classDiagram
         ok
         data
         error
+        espera_s
+    }
+    class ArquivoAberto {
+        call_id
+        caminho
+    }
+    class EsperaHumana {
+        ativa
     }
     class ExecDone {
         cell_id
@@ -196,13 +211,25 @@ classDiagram
     Mensagem <|-- Exec
     Mensagem <|-- ToolCall
     Mensagem <|-- ToolResult
+    Mensagem <|-- ArquivoAberto
+    Mensagem <|-- EsperaHumana
     Mensagem <|-- ExecDone
     Mensagem <|-- Contexto
     Mensagem <|-- ContextoOk
     ExecDone --> RespostaFinal : final
 ```
 
-Direções: `exec` e `contexto` vão do host ao sandbox. `tool_call`, `exec_done` e `contexto_ok` vão do sandbox ao host. `tool_result` volta ao sandbox. Mensagem com campo extra, método desconhecido ou JSON quebrado vira erro de protocolo e o contêiner é descartado.
+Direções: `exec`, `contexto` e `espera_humana` vão do host ao sandbox. `tool_call`, `arquivo_aberto`, `exec_done` e `contexto_ok` vão do sandbox ao host. `tool_result` volta ao sandbox, inclusive como resposta ao `arquivo_aberto`.
+
+| Mensagem | Para que serve | Origem |
+| --- | --- | --- |
+| `exec` | Pede a execução de uma célula de código. | Fundamentos |
+| `tool_call` e `tool_result` | A célula chama uma ferramenta do host e recebe a resposta. | Fundamentos |
+| `exec_done` | Termina a célula, com saída, exceção e resposta final. | Fundamentos |
+| `contexto` e `contexto_ok` | Carrega o contexto grande como variável. | Fase 2 |
+| `arquivo_aberto` | Avisa o host, antes de cada `open` sob `/dados`, e espera a liberação ([D15](adr/D15-politica-da-trifecta-e-rastreio-de-arquivos.md)). | Fase 4 |
+| `espera_humana` | Abre e fecha a espera por aprovação, para o prazo da célula não correr ([D17](adr/D17-espera-humana-nao-conta-no-prazo.md)). | Fase 4 |
+| campo `espera_s` do `tool_result` | Tempo esperado pela pessoa, usado só pelo host para o próprio prazo e o orçamento. | Fase 4 | Mensagem com campo extra, método desconhecido ou JSON quebrado vira erro de protocolo e o contêiner é descartado.
 
 ## 6. Contexto grande como variável
 
@@ -278,7 +305,8 @@ flowchart LR
     subgraph LOOP["A cada iteração"]
         B["turno_modelo<br/>modelo, provedor, tokens, custo"] --> C["verificacao_estatica<br/>código e problemas"]
         C --> D["chamada_ferramenta<br/>nome, args, resultado, latência"]
-        D --> E["execucao<br/>duração, ferramentas, exceção, final"]
+        D --> D2["politica_decisao, aprovacao_pedida e aprovacao_resposta<br/>só quando a política ou o aprovador estão ligados"]
+        D2 --> E["execucao<br/>duração, ferramentas, exceção, final"]
         E --> F["observacao<br/>texto devolvido ao modelo"]
     end
 
@@ -291,12 +319,15 @@ Toda linha traz `seq`, `ts`, `session_id`, `tipo` e `dados`. Falha de escrita nu
 
 ```mermaid
 flowchart TD
-    A["Argumentos<br/>pedido, --perfil, --dados, --contexto, --mcp,<br/>--trace, --imagem, --max-iteracoes"] --> B["Lê .env e o ambiente<br/>OPENROUTER_API_KEY, OPENROUTER_MODELO, prazo"]
+    A["Argumentos<br/>pedido, --perfil, --dados, --contexto, --mcp,<br/>--trace, --imagem, --max-iteracoes,<br/>--politica-trifecta, --entregas, --prazo-aprovacao"] --> B["Lê .env e o ambiente<br/>OPENROUTER_API_KEY, OPENROUTER_MODELO, prazo"]
     B --> C{"Configuração válida?"}
     C -- "não" --> X(["Código de saída 2"])
     C -- "sim" --> D["Perfil e montagens de /dados"]
     D --> E["Registro com as ferramentas locais"]
-    E --> F{"--mcp?"}
+    E --> E2{"--entregas ou<br/>--politica-trifecta?"}
+    E2 -- "sim" --> E3["Aprovador: terminal se houver TTY,<br/>senão recusa tudo.<br/>--entregas registra entrega.publicar"]
+    E2 -- "não" --> F
+    E3 --> F{"--mcp?"}
     F -- "sim" --> G["Inicia servidores MCP<br/>registra servidor.ferramenta<br/>concede só as de leitura"]
     F -- "não" --> H
     G --> H["Cria o sandbox e o trace"]
@@ -327,9 +358,12 @@ flowchart TB
     subgraph HST["host"]
         REG["registry.py"]
         PER["perfil.py"]
+        POL["politica.py<br/>confianca.py"]
+        APV["aprovacao.py"]
         subgraph TLS["tools"]
             CAT["catalogo.py"]
             DSC["descoberta.py"]
+            ENT["entrega.py"]
         end
         subgraph MCP["mcp"]
             CFG["config.py"]
@@ -353,6 +387,7 @@ flowchart TB
     subgraph SBXC["sandbox: dentro do contêiner"]
         RUN["runner.py"]
         TCL["tools_client.py"]
+        RTR["rastreio.py"]
         CTX["contexto.py"]
         PRO["protocol.py"]
     end
@@ -372,6 +407,8 @@ flowchart TB
     LOOP --> REG
     PRM --> REG
     REG --> PER
+    REG --> POL
+    REG --> APV
     REG --> TLS
     ADA --> CLM
     ADA --> REG
@@ -380,12 +417,14 @@ flowchart TB
     DKR --> PRO
     RUN --> PRO
     RUN --> TCL
+    RUN --> RTR
     RUN --> CTX
+    RTR --> TCL
     TCL --> PRO
     TEL --> LOOP
 ```
 
-A imagem do sandbox leva só `runner`, `protocol`, `tools_client` e `contexto`. Nada de `harness/host`: o registro, as ferramentas e os perfis executam no host e nunca entram no contêiner.
+A imagem do sandbox leva só `runner`, `protocol`, `tools_client`, `contexto` e `rastreio`. Nada de `harness/host`: o registro, as ferramentas e os perfis executam no host e nunca entram no contêiner.
 
 ## 12. Ciclo de vida de uma ferramenta, do cadastro à chamada
 
@@ -416,3 +455,7 @@ flowchart LR
 | Cliente OpenRouter | [`harness/llm/openrouter.py`](../harness/llm/openrouter.py) |
 | Trace JSONL | [`harness/telemetry/trace.py`](../harness/telemetry/trace.py) |
 | Composição e saída da CLI | [`harness/cli.py`](../harness/cli.py) |
+| Política da trifecta e rastreador de arquivos | [`harness/host/politica.py`](../harness/host/politica.py) |
+| Aprovador e pedido de aprovação | [`harness/host/aprovacao.py`](../harness/host/aprovacao.py) |
+| Ferramenta `entrega.publicar` | [`harness/host/tools/entrega.py`](../harness/host/tools/entrega.py) |
+| Gancho de auditoria do sandbox | [`harness/sandbox/rastreio.py`](../harness/sandbox/rastreio.py) |

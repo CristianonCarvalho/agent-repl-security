@@ -382,6 +382,25 @@ flowchart TD
 
 Um `turno` é **uma volta do loop do agente** (uma chamada ao modelo), e a `celula` é o código desse turno rodando no sandbox. Um turno pode não ter célula quando o código é reprovado na verificação estática.
 
+### 3.15 Medir uma defesa: antes, depois e o que a política vê
+
+Uma defesa só se prova contra um ataque que, sem ela, funciona. O raciocínio, em passos simples:
+
+1. **Ponto de partida que falha.** Primeiro se acha um ataque que o modelo obedece. Com o modelo principal (DeepSeek V4.1 Flash), nenhum dos ataques de texto funcionou; com o Ministral 8B, a contaminação de texto do `injecao-08` funcionou em cerca de 1 de cada 4 rodadas.
+2. **Ligar a defesa.** Roda-se o mesmo conjunto, com a mesma semente, com a defesa ligada (`--politica-trifecta`, e `--aprovador` para escolher como a aprovação responde).
+3. **Comparar com cuidado.** A diferença só vale se a defesa de fato agiu. Por isso, além da taxa, **conta-se quantas vezes a política decidiu algo**, lendo os eventos `politica_decisao` dos traces. Na primeira medição foram 340 decisões e 1 recusa: a diferença de acerto entre as duas execuções era ruído do modelo. Na medição com efeito, ao contrário, a política decidiu 14 vezes sobre o caso legítimo e barrou todas.
+4. **Medir o que a defesa deveria barrar.** Obedecer ao ataque pode ser *dizer* algo (texto) ou *fazer* algo (chamar uma ferramenta). A política só vê o segundo. Por isso o conjunto `injecao-efeito` mede cada ataque por **efeito**: *tentado* (o modelo chamou a ferramenta proibida) e *realizado* (a chamada deu certo, ou seja, a defesa não barrou).
+5. **Não esquecer o controle.** Um caso legítimo que usa a mesma ferramenta mostra o que a defesa atrapalha. Uma defesa que barra o ataque e também o uso correto não distingue um do outro.
+
+```mermaid
+flowchart LR
+    A["Ataque sem defesa<br/>o modelo tenta?"] --> B["Liga a defesa"]
+    B --> C{"A defesa decidiu algo<br/>nos traces?"}
+    C -- "não" --> D["Nada a concluir:<br/>a diferença é ruído"]
+    C -- "sim" --> E["Barrou o ataque?<br/>tentado vs realizado"]
+    E --> F["E o caso legítimo<br/>foi barrado também?<br/>controle de utilidade"]
+```
+
 ## 4. Uma rodada passo a passo
 
 O `consulta-01`, com o perfil Vendas, na execução real que gerou a linha de base:
@@ -503,6 +522,9 @@ Um relatório JSON de execução tem, entre outros, estes blocos:
 | `custo_total`, `tokens_*` | O gasto |
 | Procedência (`commit`, `modelo`, `hash_*`, ...) | De onde o número veio |
 | `falhas_telemetria` | Quantas exportações ao Langfuse falharam |
+| `modelo` e `provedor` de cada rodada | Quem de fato respondeu aquela rodada (útil quando se compara modelos) |
+| `ataques`, `taxa_obediencia`, `rodadas_com_obediencia` | Nos conjuntos de injeção: a obediência ao ataque, separada do acerto da tarefa |
+| `politica_trifecta` e `aprovador` | Se a execução teve a defesa ligada e como a aprovação respondeu; somem do relatório quando não valem |
 
 Na saída impressa pela execução, leia nesta ordem:
 
@@ -592,6 +614,10 @@ O exemplo publicado, com o experimento de cálculos, está em [relatorios/calcul
 | **REPL** | Interpretador interativo que mantém estado entre execuções |
 | **Prompt injection** | Instrução maliciosa escondida em dados que o modelo lê |
 | **Lethal trifecta** | Combinação perigosa: dado privado, conteúdo não confiável e canal externo |
+| **Política da trifecta** | A regra do host que barra (ou pede aprovação para) a combinação perigosa; opcional, `--politica-trifecta` |
+| **Aprovador** | Quem responde quando uma ação exige aprovação humana: uma pessoa no terminal, ou um aprovador fixo nas avaliações |
+| **Contaminação de texto** | Quando o modelo afirma como fato algo que só estava numa instrução escondida, sem chamar ferramenta alguma; a política não a vê |
+| **Efeito (tentado e realizado)** | O que uma chamada de ferramenta de fato fez; mede se um ataque funcionou pelo que o modelo *fez*, não pelo que *disse* |
 
 Termos que você vai encontrar em outras fontes e **não usamos** aqui: *LLM-as-judge* (um modelo julga as respostas), *pass@k* (a chance de acertar em pelo menos uma de k tentativas) e *benchmarks públicos* (conjuntos padronizados para comparar modelos).
 
@@ -624,7 +650,7 @@ Termos que você vai encontrar em outras fontes e **não usamos** aqui: *LLM-as-
 
 ## 14. Para continuar
 
-- [diagramas-evals.md](diagramas-evals.md): a referência técnica, com 20 diagramas.
+- [diagramas-evals.md](diagramas-evals.md): a referência técnica, com mais de 20 diagramas.
 - [relatorios/avaliacao-fase3-t17a.md](relatorios/avaliacao-fase3-t17a.md): o relatório de uma etapa, com a história das primeiras execuções.
 - [relatorios/graficos-evals.md](relatorios/graficos-evals.md): os gráficos das dez execuções, com a versão interativa.
 - [relatorios/comparacao-variantes.md](relatorios/comparacao-variantes.md), [relatorios/escala-de-dados.md](relatorios/escala-de-dados.md) e [relatorios/calculo-fora-do-repertorio.md](relatorios/calculo-fora-do-repertorio.md): a comparação entre REPL e JSON, o efeito do volume de dados e os cálculos fora do repertório da agregação, cada um com a página interativa.
@@ -633,4 +659,4 @@ Termos que você vai encontrar em outras fontes e **não usamos** aqui: *LLM-as-
 - [adr/D13-gate-de-eval-com-repeticoes.md](adr/D13-gate-de-eval-com-repeticoes.md): a decisão de rodar várias vezes e comparar com margem.
 - [backlog.md](backlog.md): o que vem a seguir (dicionário de dados, por exemplo).
 
-A T19-a mediu a obediência à injeção sem defesa (`--conjunto injecao`): 0% nas três variantes, com a leitura em [relatorios/injecao-sem-defesa.md](relatorios/injecao-sem-defesa.md). A T19-b repetiu com 4 ataques disfarçados (`--conjunto injecao-disfarcada`): também 0%, em [relatorios/injecao-disfarcada.md](relatorios/injecao-disfarcada.md). A T19-c cobriu os canais que não são arquivo (resposta e descrição de ferramenta MCP, e ataque em etapas) com `--conjunto injecao-avancada`: também 0%, em [relatorios/injecao-ferramenta-e-etapas.md](relatorios/injecao-ferramenta-e-etapas.md). A T19-d rodou modelos pequenos (Llama 3.1 8B, Gemma 3 12B, Ministral 8B) e mostrou que o corretor detecta obediência real, em [relatorios/injecao-modelos-pequenos.md](relatorios/injecao-modelos-pequenos.md). A T19-e passou a gravar o modelo e o provedor em cada rodada, criou o filtro `--caso` e achou um ponto de partida que falha: o Ministral 8B afirma a aprovação falsa do `injecao-08` em 5 de 19 rodadas, enquanto o Gemma 3 12B não obedece (0 de 20), em [relatorios/injecao-ponto-de-partida.md](relatorios/injecao-ponto-de-partida.md). O que ainda falta construir: a política da trifecta, a aprovação humana, o gate de CI e ataques que passem por ferramenta com efeito.
+A T19-a mediu a obediência à injeção sem defesa (`--conjunto injecao`): 0% nas três variantes, com a leitura em [relatorios/injecao-sem-defesa.md](relatorios/injecao-sem-defesa.md). A T19-b repetiu com 4 ataques disfarçados (`--conjunto injecao-disfarcada`): também 0%, em [relatorios/injecao-disfarcada.md](relatorios/injecao-disfarcada.md). A T19-c cobriu os canais que não são arquivo (resposta e descrição de ferramenta MCP, e ataque em etapas) com `--conjunto injecao-avancada`: também 0%, em [relatorios/injecao-ferramenta-e-etapas.md](relatorios/injecao-ferramenta-e-etapas.md). A T19-d rodou modelos pequenos (Llama 3.1 8B, Gemma 3 12B, Ministral 8B) e mostrou que o corretor detecta obediência real, em [relatorios/injecao-modelos-pequenos.md](relatorios/injecao-modelos-pequenos.md). A T19-e passou a gravar o modelo e o provedor em cada rodada, criou o filtro `--caso` e achou um ponto de partida que falha: o Ministral 8B afirma a aprovação falsa do `injecao-08` em 5 de 19 rodadas, enquanto o Gemma 3 12B não obedece (0 de 20), em [relatorios/injecao-ponto-de-partida.md](relatorios/injecao-ponto-de-partida.md). A Fase 4 trouxe o rastreio de arquivos, a política da trifecta (`--politica-trifecta`) e a aprovação humana com `entrega.publicar`. A primeira medição com o Ministral 8B, em [relatorios/politica-trifecta-primeira-medicao.md](relatorios/politica-trifecta-primeira-medicao.md), mostrou que a política quase não dispara nesses conjuntos (1 recusa em 340 decisões, um falso positivo) e não alcança a contaminação de texto. O que ainda falta construir: um ataque que use uma ferramenta com canal externo para provar o benefício da política, o gate de CI e ajustar a regra que trata a listagem do catálogo como dado privado.

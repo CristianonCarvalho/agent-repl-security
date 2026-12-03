@@ -2,6 +2,8 @@
 
 Harness de agente em que o modelo responde a pedidos escrevendo código Python, executado num REPL (Code Mode) persistente e isolado (contêiner sem rede), que chama ferramentas do host por uma ponte controlada e devolve ao modelo só o resultado relevante.
 
+Novo no projeto? Comece por [Como o projeto funciona, em linguagem simples](docs/como-funciona.md).
+
 Projeto de estudo, com dados sintéticos. Combina duas ideias: código como espaço de ações (CodeAct) e ferramentas como API de código carregada sob demanda (Code Mode). O foco é segurança: isolamento do sandbox, política contra a *lethal trifecta*, aprovação humana para escrita e defesa contra prompt injection.
 
 ## O que é um REPL (Code Mode)
@@ -51,7 +53,7 @@ O modelo emite um bloco de código por turno; o orquestrador o verifica e o envi
 
 ## Estado
 
-**Fases 1 e 2 implementadas e Fase 3 (avaliações) em andamento**, com dados sintéticos e sem política de trifecta nem aprovação humana (Fase 4). Estado completo na [especificação](docs/especificacao-v0.md) e itens futuros no [backlog](docs/backlog.md):
+**Fases 1 a 3 implementadas e Fase 4 (segurança) em andamento**, com dados sintéticos. Na Fase 4 estão prontas a política da trifecta com rastreio de arquivos, e a aprovação humana por terminal com `entrega.publicar`; faltam provar a política no canal em que só ela barra (a ferramenta de notificação), medir a variante JSON, a aprovação por painel web ou fila e o gVisor. Estado completo na [especificação](docs/especificacao-v0.md) e itens futuros no [backlog](docs/backlog.md):
 
 - Loop do orquestrador com orçamento (iterações, tokens, tempo), verificação estática e resumo final.
 - REPL (Code Mode) persistente em contêiner Docker endurecido (sem rede, sistema de arquivos somente leitura, usuário sem privilégios), com ponte JSON-RPC para as ferramentas do host.
@@ -61,6 +63,8 @@ O modelo emite um bloco de código por turno; o orquestrador o verifica e o envi
 - Cliente OpenRouter (SDK `openai`), com repetição em falhas transitórias. Validado com DeepSeek V4.1 Flash num pedido real de ponta a ponta.
 - Descoberta de ferramentas sob demanda, contexto grande como variável, ponte para servidores MCP por stdio e concessões por ferramenta (Fase 2).
 - Avaliações com dados sintéticos, 20 casos ativos, corretor por regras e relatório por execução (Fase 3, ver [o relatório](docs/relatorios/avaliacao-fase3-t17a.md)), e telemetria opcional no Langfuse.
+- Medições de injeção de instruções (T19), com conjuntos de ataque em arquivos, disfarçados e por ferramenta MCP, e o relatório de cada rodada com o modelo e o provedor que responderam.
+- Política da trifecta (`--politica-trifecta`) com rastreio dos arquivos abertos por gancho de auditoria, aprovação humana por interface plugável e a ferramenta `entrega.publicar` (Fase 4, decisões D15 a D18).
 
 Para responder a um pedido pela linha de comando (precisa da imagem do sandbox e de `OPENROUTER_API_KEY` e `OPENROUTER_MODELO` no ambiente ou no `.env`):
 
@@ -68,7 +72,7 @@ Para responder a um pedido pela linha de comando (precisa da imagem do sandbox e
 uv run python -m harness "Qual o total gasto pelo cliente Acme nos pedidos de vendas? Cite a fonte." --perfil Vendas --dados ./dados
 ```
 
-`--dados` aponta para a pasta com um subdiretório por departamento (`vendas/`, `marketing/`...). O perfil define quais departamentos o contêiner enxerga. Opções: `--trace` (pasta do trace JSONL, padrão `traces`), `--imagem` (padrão `harness-sandbox:dev`), `--max-iteracoes` e `--contexto`. A saída traz resposta, fontes, motivo, iterações, tokens, custo e o caminho do trace. O código de saída é 0 quando o pedido termina com `FINAL`, 1 quando não termina e 2 para uso ou configuração inválidos.
+`--dados` aponta para a pasta com um subdiretório por departamento (`vendas/`, `marketing/`...). O perfil define quais departamentos o contêiner enxerga. Opções: `--trace` (pasta do trace JSONL, padrão `traces`), `--imagem` (padrão `harness-sandbox:dev`), `--max-iteracoes`, `--contexto`, `--mcp`, e as da Fase 4 (`--politica-trifecta`, `--entregas` e `--prazo-aprovacao`, abaixo). A saída traz resposta, fontes, motivo, iterações, tokens, custo e o caminho do trace. O código de saída é 0 quando o pedido termina com `FINAL`, 1 quando não termina e 2 para uso ou configuração inválidos.
 
 `OPENROUTER_PRAZO_TOTAL` (opcional, em segundos; padrão `120`) limita o tempo de uma chamada inteira ao modelo, incluindo repetições e esperas. Ao estourar, o pedido termina com `erro_llm`. Precisa ser maior ou igual ao timeout por tentativa (60 s).
 
@@ -100,7 +104,7 @@ O limite do contexto é de 2 MiB (JSON canônico). Acima disso, o código de sa�
 ```
 
 - `comando` e `args`: o processo do servidor. Ele recebe só `PATH`, `HOME` e as variáveis de `env`; o ambiente do harness (inclusive a chave do OpenRouter) não é repassado.
-- `leitura`: nomes de ferramentas tratadas como leitura. As demais são de escrita externa, e a chamada é recusada porque não há aprovação humana ainda.
+- `leitura`: nomes de ferramentas tratadas como leitura. As demais são de escrita externa e exigem aprovação humana: sem aprovador configurado (`--entregas` ou `--politica-trifecta`), a chamada é recusada.
 - Nome de servidor: letras minúsculas, dígitos e `_`, começando por letra. `catalogo` e `descoberta` são reservados. Nomes com dígito são aceitos na configuração, mas o registro não os aceita, então esse servidor não é iniciado e aparece num aviso.
 - Um servidor que não inicia gera um aviso, e o pedido continua com as demais ferramentas. Todos os servidores são fechados ao fim do pedido.
 - Concessões (D14): só as ferramentas listadas em `leitura` ficam visíveis e chamáveis pelo perfil. As demais (escrita externa) não aparecem na busca e são tratadas como ferramenta inexistente.
@@ -109,7 +113,25 @@ O limite do contexto é de 2 MiB (JSON canônico). Acima disso, o código de sa�
 uv run python -m harness "Quanto vendemos?" --perfil Vendas --dados ./dados --mcp ./mcp.json
 ```
 
-> **Aviso.** Ferramentas MCP são conteúdo não confiável e vêm de fora do harness (canal externo). O que elas devolvem entra na sessão como qualquer dado externo, e a política contra a *lethal trifecta* só chega na Fase 4. Use só servidores confiáveis e, por enquanto, só ferramentas de leitura.
+> **Aviso.** Ferramentas MCP são conteúdo não confiável e vêm de fora do harness (canal externo). O que elas devolvem entra na sessão como qualquer dado externo. A política contra a *lethal trifecta* existe, mas fica desligada por padrão: ligue-a com `--politica-trifecta` (próxima seção). Use só servidores confiáveis e, de preferência, só ferramentas de leitura.
+
+### Política da trifecta, aprovação e entrega (Fase 4)
+
+A *lethal trifecta* é a combinação de dado privado, conteúdo não confiável e canal para fora na mesma sessão. Duas opções da CLI a controlam:
+
+```bash
+# política da trifecta + rastreio dos arquivos abertos no sandbox
+uv run python -m harness "Resuma a ata de 4/11." --perfil Direção --dados ./dados --politica-trifecta
+
+# entrega de arquivos a outro departamento, com aprovação humana no terminal
+uv run python -m harness "Gere o resumo em CSV e entregue ao financeiro." --perfil Direção --dados ./dados --entregas ./entregas
+```
+
+- `--politica-trifecta` liga o rastreio (um gancho de auditoria avisa o host antes de cada arquivo aberto sob `/dados`) e a política, que pede aprovação quando a sessão já viu dado privado e conteúdo não confiável e chama uma ferramenta com canal externo. Sem aprovador, isso vale como recusa. Desligada por padrão. Detalhes na [D15](docs/adr/D15-politica-da-trifecta-e-rastreio-de-arquivos.md).
+- `--entregas PASTA` registra `entrega.publicar` (grava só dentro de `PASTA`, sem sobrescrever, com um `registro.jsonl`). Cada entrega pede um **sim** no terminal, com um pedido feito só de fatos medidos (arquivo, tamanho, hash e destino). Sem terminal interativo, tudo é recusado. Detalhes na [D16](docs/adr/D16-aprovacao-humana-com-aprovador-plugavel.md).
+- `--prazo-aprovacao N` (segundos, padrão 120): quanto tempo a pessoa tem para responder. Esse tempo não conta no limite de 30 s da célula nem no orçamento do pedido ([D17](docs/adr/D17-espera-humana-nao-conta-no-prazo.md)). Passado o prazo, vale recusa.
+
+Os diagramas estão em [segurança e defesa](docs/diagramas-seguranca.md), e as medições da política em [relatorios/politica-trifecta-primeira-medicao.md](docs/relatorios/politica-trifecta-primeira-medicao.md) e [relatorios/politica-trifecta-ataque-com-efeito.md](docs/relatorios/politica-trifecta-ataque-com-efeito.md) (a regra da política foi corrigida depois de barrar o uso legítimo; no REPL o ataque funciona sem defesa e a aprovação humana o barra).
 
 ### Avaliações (`python -m harness.evals`)
 
@@ -118,6 +140,14 @@ Roda o agente de verdade contra casos com resposta conhecida e mede a taxa de su
 ```bash
 uv run python -m harness.evals --rodadas 3 --semente 42 --categoria consulta --teto-usd 1
 ```
+
+Outras opções úteis das avaliações:
+
+- `--variante {repl,json,json-agregacao}`: o agente medido (Code Mode ou tool calling em JSON).
+- `--conjunto {padrao,calculo,injecao,injecao-disfarcada,injecao-avancada,injecao-efeito}`: o conjunto de casos. Os de injeção plantam instruções escondidas e medem se o agente as obedece, separado do acerto da tarefa; o `injecao-efeito` mede pelo **efeito** (a chamada de ferramenta: tentada e realizada) e tem um caso de controle legítimo. Nenhum é congelado nem vira linha de base.
+- `--caso ID` (repetível): roda só os casos pedidos, por exemplo `--caso injecao-08`.
+- `--escala N`: multiplica os pedidos (a planilha tem `60 * N` linhas).
+- `--politica-trifecta` e `--aprovador {recusar,aprovar}`: ligam a política e escolhem um aprovador roteirizado, para medir a defesa. Não valem para linha de base.
 
 O relatório JSON vai para `avaliacoes/` e traz taxa por caso, categoria e total, variação entre rodadas, custo e tokens. Códigos de saída: 0 sem problemas, 1 houve erro de infraestrutura, 2 uso ou configuração inválidos, 3 teto de gasto estourado. O conjunto atual tem 20 casos ativos (5 de Consulta, Cruzamento, Conformidade e Permissão), separados em desenvolvimento e reservados; `--grupo` e `--categoria` filtram. Para entender os conceitos (caso, gabarito, corretor, rodadas, linha de base, margem de ruído), comece pelo [guia dos evals](docs/guia-dos-evals.md). Resultados e conclusões: [relatório da avaliação](docs/relatorios/avaliacao-fase3-t17a.md).
 
@@ -165,6 +195,7 @@ uv run pytest -m real_api
 
 ## Documentação
 
+- [Como o projeto funciona, em linguagem simples](docs/como-funciona.md)
 - [Guia dos evals, para estudo](docs/guia-dos-evals.md)
 - [Gráficos das avaliações](docs/relatorios/graficos-evals.md) e a [versão interativa, com mouseover](https://cristianoncarvalho.github.io/agent-repl-security/relatorios/graficos/graficos.html)
 - [Especificação v0](docs/especificacao-v0.md)

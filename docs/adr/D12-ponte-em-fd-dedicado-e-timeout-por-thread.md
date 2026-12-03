@@ -3,6 +3,7 @@
 - Status: aceita
 - Data: 20/11/2026
 - Relacionadas: D3 (REPL com `exec`), RF2, contrato 2 (ponte), spec v0
+- Atualizada por: [D17](D17-espera-humana-nao-conta-no-prazo.md), que muda o item 3 (a espera por aprovação também não conta no orçamento total do pedido)
 
 ## Contexto
 
@@ -14,7 +15,7 @@ O contrato 2 usa o stdin/stdout do processo do sandbox para o JSON-RPC, mas `pri
 2. **Timeout por thread.** Cada célula roda numa thread do runner, com o limite de 30 s medido pelo runner.
    - Se a célula terminar, o estado se mantém.
    - Se estourar e não puder ser interrompida, o harness faz reinício controlado: avisa o modelo, destrói o processo e recria o REPL, informando que as variáveis foram perdidas.
-3. **Espera de aprovação humana.** O tempo bloqueado em `tool_call` aguardando aprovação não conta no limite de 30 s da célula, mas conta no tempo total do pedido (5 min), a calibrar.
+3. **Espera de aprovação humana.** O tempo bloqueado em `tool_call` aguardando aprovação não conta no limite de 30 s da célula. *(Texto original: "mas conta no tempo total do pedido (5 min), a calibrar". A [D17](D17-espera-humana-nao-conta-no-prazo.md) mudou isso: a espera também sai do orçamento do pedido.)*
 
 ## Alternativas descartadas
 

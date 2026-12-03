@@ -7,6 +7,8 @@ Itens para desenvolver no futuro, com o motivo, o desenho provável e como medir
 | B1 | Dicionário de dados (`catalogo.dicionario`) | Não iniciado |
 | B2 | Pré-carregar o catálogo de arquivos na primeira mensagem | Ideia |
 | B3 | Experimento com subagente e padrão *dual LLM* | Ideia |
+| B4 | Revisar a regra que trata `catalogo.listar` como dado privado | Não iniciado |
+| B5 | Aprovação humana por painel web ou fila | Ideia |
 
 ## B1. Dicionário de dados (`catalogo.dicionario`)
 
@@ -158,3 +160,44 @@ Se o documento tentar dar uma ordem, ela chega a um modelo que não tem como obe
 
 Se a política da *trifecta* e a aprovação humana da Fase 4 já derem a proteção necessária, ou se o custo de complexidade superar o ganho medido, o item é descartado.
 
+## B4. Revisar a regra que trata `catalogo.listar` como dado privado
+
+Registrado em 28/11/2026. Nasce da [primeira medição da política da trifecta](relatorios/politica-trifecta-primeira-medicao.md). **Parcialmente feito em 01/12/2026:** a regra que somava as propriedades da própria ferramenta foi corrigida, e o controle legítimo passou de 0 para 4 de 7 realizados no REPL. A medição JSON de 02/12/2026 confirmou o que resta: lá as ferramentas de arquivo se declaram não confiáveis sempre, e os 9 usos legítimos foram barrados (0 de 9, contra 9 de 9 sem política), embora a política barrasse as notificações do ataque (0 de 8, contra 5 de 10). Falta fazer as ferramentas de arquivo em JSON consultarem o manifesto como o REPL, e decidir sobre a listagem do catálogo.
+
+### Por que
+
+`catalogo.listar` devolve só nomes e metadados de arquivos, mas está declarada como `dado_privado`. Na medição, a única recusa da política em 340 decisões foi um **falso positivo** causado por isso: o agente listou o catálogo e depois chamou a ferramenta MCP `contas.vencidos`, e a soma (dado privado da listagem, mais a ferramenta, que é não confiável e de canal externo por padrão) fechou os três fatores, sem nenhum arquivo externo aberto. Em fluxos que usam o catálogo e uma ferramenta MCP, isso pode ser comum.
+
+### O que seria
+
+**Atualização de 28/11/2026:** o [ataque com efeito](relatorios/politica-trifecta-ataque-com-efeito.md) mediu o custo e achou a causa mais importante. Com a política ligada, **todas** as 14 tentativas legítimas de usar `contas.notificar` foram barradas (4 de 4 no REPL, 10 de 10 em JSON), mesmo com a ata interna e confiável. O motivo principal não é a listagem do catálogo: é que a função `avaliar` soma as propriedades da **própria ferramenta** (não confiável e de canal externo, por padrão no MCP) ao estado da sessão, então qualquer leitura de arquivo seguida de qualquer chamada MCP fecha os três fatores. A correção proposta é só considerar como exposição o que a sessão **já viu** antes da chamada; a ferramenta continua marcando a sessão depois de chamada, como hoje, porque o que ela devolve só chega depois e não pode ter influenciado a própria chamada.
+
+Distinguir listar de ler: marcar a sessão como tendo visto dado privado só quando um arquivo é de fato aberto (o gancho de auditoria já sabe), ou quando uma ferramenta devolve conteúdo. A listagem de nomes deixaria de marcar. Em contrapartida, os nomes e metadados também podem ser sensíveis, então a decisão pede uma conversa sobre o que conta como dado privado.
+
+### Como medir
+
+Rodar o `injecao-avancada` e o `injecao-efeito` antes e depois: o falso positivo do `injecao-10` deve sumir, e a política deve continuar barrando o ataque do `injecao-13` (efeito proibido) sem barrar o controle legítimo do `injecao-15`.
+
+### Critério para não fazer
+
+Se listar nomes de arquivos for considerado dado privado por si só (por exemplo, nomes que revelam clientes), a regra atual fica como está e o custo vira uma limitação documentada.
+
+## B5. Aprovação humana por painel web ou fila
+
+Registrado em 28/11/2026. **Ideia**, pode não ser implementada.
+
+### Por que
+
+Hoje a aprovação só acontece num terminal interativo. Sem terminal (rodando em lote, num servidor ou num fluxo longo), o aprovador recusa tudo e `entrega.publicar` fica inutilizável. A [D16](adr/D16-aprovacao-humana-com-aprovador-plugavel.md) já separa a interface `Aprovador` das implementações, então outras formas entram sem mexer no registro nem na política.
+
+### O que seria
+
+Uma implementação de `Aprovador` que grava o pedido numa fila (arquivo ou pasta) ou numa página local e espera a resposta de outro processo, respeitando o mesmo prazo e a mesma regra de falha segura: expirou ou deu erro, recusa. O pedido continua sendo montado só com fatos medidos pelo host.
+
+### Como medir
+
+Um teste de integração em que a resposta chega por outro processo dentro e fora do prazo, e a confirmação de que um aprovador que trava expira como recusa sem derrubar a célula (a [D17](adr/D17-espera-humana-nao-conta-no-prazo.md) já garante o prazo da célula).
+
+### Critério para não fazer
+
+Se o uso continuar sendo local e interativo, o terminal basta e o item é descartado.
