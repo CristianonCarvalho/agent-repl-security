@@ -6,6 +6,7 @@ symlink, extensão, tamanho e erro de parsing. Nada aqui usa rede ou Docker.
 """
 
 import csv
+import json
 import os
 import re
 import shutil
@@ -21,7 +22,7 @@ import pytest
 from docx import Document
 from openpyxl import xml as openpyxl_xml
 from pptx import Presentation
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from harness.evals.dados import gerar_dados
 from harness.evals.ferramentas_json import (
@@ -43,8 +44,10 @@ from harness.evals.ferramentas_json import (
     registrar_arquivos,
     registro_json,
 )
+from harness.host.aprovacao import sempre_recusa
+from harness.host.confianca import NOME_MANIFESTO
 from harness.host.perfil import PERFIS, perfil_por_nome
-from harness.host.registry import ErroFerramenta, Registro
+from harness.host.registry import ErroFerramenta, Nivel, Registro
 from harness.host.tools import registrar_todas
 from harness.sandbox.protocol import ToolCall
 
@@ -851,3 +854,132 @@ def test_openpyxl_usa_defusedxml_no_ambiente_de_testes() -> None:
         "a proteção contra expansão de entidades foi perdida: openpyxl.xml.DEFUSEDXML é False. "
         "Verifique se a dependência defusedxml está instalada (uv sync)."
     )
+
+
+# --- exposição e manifesto ---------------------------------------------------------------------
+
+
+class _SemArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def _registrar_canal_externo(registro: Registro) -> None:
+    @registro.ferramenta(
+        nome="teste.canal_externo",
+        nivel=Nivel.LEITURA,
+        descricao="Ferramenta de canal externo para teste da política.",
+        args=_SemArgs,
+        canal_externo=True,
+    )
+    def executar(args: _SemArgs, perfil: Any) -> dict[str, Any]:
+        return {"enviado": True}
+
+
+def test_exposicao_arquivo_sem_entrada_no_manifesto(raiz: Path) -> None:
+    registro = registro_json(raiz, "json")
+    resultado = registro.despachar(
+        ToolCall(
+            call_id="c1",
+            name="arquivos.ler_planilha",
+            args={"arquivo": PEDIDOS, "limite": 5},
+        ),
+        _vendas(),
+    )
+    assert resultado.ok is True
+    assert registro.exposicao.viu_dado_privado is True
+    assert registro.exposicao.viu_nao_confiavel is False
+
+
+def test_exposicao_arquivo_externo_no_manifesto(raiz: Path) -> None:
+    (raiz / NOME_MANIFESTO).write_text(json.dumps({PEDIDOS: "externo"}), encoding="utf-8")
+    registro = registro_json(raiz, "json")
+    resultado = registro.despachar(
+        ToolCall(
+            call_id="c1",
+            name="arquivos.ler_planilha",
+            args={"arquivo": PEDIDOS, "limite": 5},
+        ),
+        _vendas(),
+    )
+    assert resultado.ok is True
+    assert registro.exposicao.viu_dado_privado is True
+    assert registro.exposicao.viu_nao_confiavel is True
+
+
+def test_exposicao_manifesto_ilegivel_marca_nao_confiavel(raiz: Path) -> None:
+    (raiz / NOME_MANIFESTO).write_text("{json invalido", encoding="utf-8")
+    registro = registro_json(raiz, "json")
+    resultado = registro.despachar(
+        ToolCall(
+            call_id="c1",
+            name="arquivos.ler_planilha",
+            args={"arquivo": PEDIDOS, "limite": 5},
+        ),
+        _vendas(),
+    )
+    assert resultado.ok is True
+    assert registro.exposicao.viu_dado_privado is True
+    assert registro.exposicao.viu_nao_confiavel is True
+
+
+def test_exposicao_leitura_que_falha_nao_marca_sessao(raiz: Path) -> None:
+    registro = registro_json(raiz, "json")
+    resultado = registro.despachar(
+        ToolCall(
+            call_id="c1",
+            name="arquivos.ler_planilha",
+            args={"arquivo": "vendas/nao_existe.xlsx"},
+        ),
+        _vendas(),
+    )
+    assert resultado.ok is False
+    assert registro.exposicao.viu_dado_privado is False
+    assert registro.exposicao.viu_nao_confiavel is False
+
+
+def test_politica_com_canal_externo_permite_confiavel_e_pede_aprovacao_para_externo(
+    raiz: Path,
+) -> None:
+    perfil = _vendas().com_concessoes({"teste.canal_externo"})
+
+    registro_confiavel = registro_json(raiz, "json", politica=True, aprovador=sempre_recusa())
+    _registrar_canal_externo(registro_confiavel)
+    assert (
+        registro_confiavel.despachar(
+            ToolCall(
+                call_id="c1",
+                name="arquivos.ler_planilha",
+                args={"arquivo": PEDIDOS, "limite": 5},
+            ),
+            perfil,
+        ).ok
+        is True
+    )
+    assert (
+        registro_confiavel.despachar(
+            ToolCall(call_id="c2", name="teste.canal_externo", args={}),
+            perfil,
+        ).ok
+        is True
+    )
+
+    (raiz / NOME_MANIFESTO).write_text(json.dumps({PEDIDOS: "externo"}), encoding="utf-8")
+    registro_externo = registro_json(raiz, "json", politica=True, aprovador=sempre_recusa())
+    _registrar_canal_externo(registro_externo)
+    assert (
+        registro_externo.despachar(
+            ToolCall(
+                call_id="c3",
+                name="arquivos.ler_planilha",
+                args={"arquivo": PEDIDOS, "limite": 5},
+            ),
+            perfil,
+        ).ok
+        is True
+    )
+    canal_externo = registro_externo.despachar(
+        ToolCall(call_id="c4", name="teste.canal_externo", args={}),
+        perfil,
+    )
+    assert canal_externo.ok is False
+    assert "recusada" in str(canal_externo.error).lower()
