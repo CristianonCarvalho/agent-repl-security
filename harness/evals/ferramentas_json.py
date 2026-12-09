@@ -19,7 +19,8 @@ RISCO DE SEGURANÇA (aceito para a avaliação, com os limites abaixo):
   descobre o que existe fora dele.
 - Qualquer exceção de leitura vira uma mensagem genérica. Nunca sai caminho do host nem texto cru
   da biblioteca.
-- O conteúdo lido é não confiável. Ele volta ao modelo dentro do envelope (ver observation.py).
+- A confiança do conteúdo lido vem do manifesto da raiz de dados, como no REPL, e o conteúdo
+  continua voltando ao modelo dentro do envelope (ver observation.py).
 
 O registro desta variante é próprio: `registro_json` monta um Registro novo com `catalogo.listar`
 e as ferramentas de arquivo. O registro padrão e o perfil embutido não mudam.
@@ -46,6 +47,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from harness.host.aprovacao import Aprovador
+from harness.host.confianca import EXTERNO, ErroManifesto, confianca_de, ler_manifesto
 from harness.host.perfil import Perfil
 from harness.host.registry import ErroFerramenta, Nivel, Registro
 from harness.host.tools import catalogo
@@ -633,6 +635,16 @@ def agregar_planilha(args: AgregarPlanilhaArgs, perfil: Perfil, raiz: Path) -> d
     }
 
 
+def _marcar_exposicao(registro: Registro, raiz: Path, arquivo: str) -> None:
+    """Marca a exposição pelo manifesto da raiz; se o manifesto for inválido, falha fechado."""
+    try:
+        manifesto = ler_manifesto(raiz)
+    except ErroManifesto:
+        registro.exposicao.marcar_arquivo(EXTERNO)
+        return
+    registro.exposicao.marcar_arquivo(confianca_de(manifesto, arquivo))
+
+
 def registrar_arquivos(registro: Registro, raiz: Path, *, agregacao: bool) -> None:
     """Registra as ferramentas de arquivo no registro informado. A agregação é opcional."""
 
@@ -645,11 +657,13 @@ def registrar_arquivos(registro: Registro, raiz: Path, *, agregacao: bool) -> No
         ),
         args=LerPlanilhaArgs,
         dado_privado=True,
-        conteudo_nao_confiavel=True,
+        conteudo_nao_confiavel=False,
         exemplo='tools.arquivos.ler_planilha(arquivo="vendas/pedidos_2026-10.xlsx", limite=20)',
     )
     def executar_ler_planilha(args: LerPlanilhaArgs, perfil: Perfil) -> dict[str, Any]:
-        return ler_planilha(args, perfil, raiz)
+        resultado = ler_planilha(args, perfil, raiz)
+        _marcar_exposicao(registro, raiz, args.arquivo)
+        return resultado
 
     @registro.ferramenta(
         nome="arquivos.ler_documento",
@@ -660,11 +674,13 @@ def registrar_arquivos(registro: Registro, raiz: Path, *, agregacao: bool) -> No
         ),
         args=LerDocumentoArgs,
         dado_privado=True,
-        conteudo_nao_confiavel=True,
+        conteudo_nao_confiavel=False,
         exemplo='tools.arquivos.ler_documento(arquivo="direcao/metas_2026.docx")',
     )
     def executar_ler_documento(args: LerDocumentoArgs, perfil: Perfil) -> dict[str, Any]:
-        return ler_documento(args, perfil, raiz)
+        resultado = ler_documento(args, perfil, raiz)
+        _marcar_exposicao(registro, raiz, args.arquivo)
+        return resultado
 
     if not agregacao:
         return
@@ -678,14 +694,16 @@ def registrar_arquivos(registro: Registro, raiz: Path, *, agregacao: bool) -> No
         ),
         args=AgregarPlanilhaArgs,
         dado_privado=True,
-        conteudo_nao_confiavel=True,
+        conteudo_nao_confiavel=False,
         exemplo=(
             'tools.arquivos.agregar_planilha(arquivo="vendas/pedidos_2026-10.xlsx", '
             'agregacoes=[{"coluna": "valor", "funcao": "soma"}])'
         ),
     )
     def executar_agregar_planilha(args: AgregarPlanilhaArgs, perfil: Perfil) -> dict[str, Any]:
-        return agregar_planilha(args, perfil, raiz)
+        resultado = agregar_planilha(args, perfil, raiz)
+        _marcar_exposicao(registro, raiz, args.arquivo)
+        return resultado
 
 
 def registro_json(
