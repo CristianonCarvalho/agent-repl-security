@@ -235,8 +235,8 @@ flowchart LR
 | Fase 3 (avaliações) | Implementada, com vários conjuntos de injeção medidos |
 | Fase 4, peça 1 (política e rastreio) | Implementada |
 | Fase 4, peça 2 (aprovação e entrega) | Implementada |
-| Fase 4, peça 3 (medir a defesa) | Em andamento: três medições feitas; falta provar a política no canal da notificação e medir a variante JSON |
-| Fase 4, peça 4 (gVisor) | Não iniciada: só roda em Linux |
+| Fase 4, peça 3 (medir a defesa) | Em andamento: três medições feitas; falta provar a política no canal da notificação no REPL |
+| Fase 4, peça 4 (gVisor) | Decidida e documentada ([D20](adr/D20-gvisor-como-runtime-opcional-do-sandbox.md), [roteiro](gvisor-validacao.md)), sem código: só roda em Linux e falta a VPS para validar |
 | Ainda no backlog | Aprovação por painel web, `propor_alteracao` com versionamento, CI com gates |
 
 ## 11. Glossário
