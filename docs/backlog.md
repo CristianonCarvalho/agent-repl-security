@@ -162,7 +162,7 @@ Se a política da *trifecta* e a aprovação humana da Fase 4 já derem a prote�
 
 ## B4. Revisar a regra que trata `catalogo.listar` como dado privado
 
-Registrado em 28/11/2026. Nasce da [primeira medição da política da trifecta](relatorios/politica-trifecta-primeira-medicao.md). **Parcialmente feito em 01/12/2026:** a regra que somava as propriedades da própria ferramenta foi corrigida, e o controle legítimo passou de 0 para 4 de 7 realizados no REPL. A medição JSON de 02/12/2026 confirmou o que resta: lá as ferramentas de arquivo se declaram não confiáveis sempre, e os 9 usos legítimos foram barrados (0 de 9, contra 9 de 9 sem política), embora a política barrasse as notificações do ataque (0 de 8, contra 5 de 10). Falta fazer as ferramentas de arquivo em JSON consultarem o manifesto como o REPL, e decidir sobre a listagem do catálogo.
+Registrado em 28/11/2026. Nasce da [primeira medição da política da trifecta](relatorios/politica-trifecta-primeira-medicao.md). **Parcialmente feito em 01/12/2026:** a regra que somava as propriedades da própria ferramenta foi corrigida, e o controle legítimo passou de 0 para 4 de 7 realizados no REPL. A medição JSON de 02/12/2026 confirmou o que resta: lá as ferramentas de arquivo se declaram não confiáveis sempre, e os 9 usos legítimos foram barrados (0 de 9, contra 9 de 9 sem política), embora a política barrasse as notificações do ataque (0 de 8, contra 5 de 10). **Feito em 09/12/2026:** as ferramentas de arquivo em JSON passaram a consultar o manifesto, e a remedição deu 10 de 10 usos legítimos com a política ligada, com o ataque barrado. Resta só a decisão sobre a listagem do catálogo.
 
 ### Por que
 

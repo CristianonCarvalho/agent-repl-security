@@ -29,7 +29,7 @@ Estes cinco seguem uma sequência: cada um tenta um ataque mais difícil, ou ver
 | Relatório | A pergunta que responde, em uma frase |
 | --- | --- |
 | [Política da trifecta, primeira medição](politica-trifecta-primeira-medicao.md) | A política que barra a combinação perigosa protege? Ainda não se sabe: quase não disparou, e a única recusa foi um falso positivo. |
-| [Ataque com efeito](politica-trifecta-ataque-com-efeito.md) | E com um ataque que tenta chamar uma ferramenta externa? Na 1ª medição, a política barrou o uso legítimo por inteiro (14 de 14) e o ataque não era realizável. Depois de corrigir a regra e reforçar o ataque (REPL), o ataque funciona sem defesa (7 de 7) e a aprovação barra a entrega (8 de 8); o canal que só a política barra foi provado em JSON (5 de 10 notificações sem política, 0 de 8 com), ao custo de barrar também todo o uso legítimo (0 de 9). |
+| [Ataque com efeito](politica-trifecta-ataque-com-efeito.md) | E com um ataque que tenta chamar uma ferramenta externa? Na 1ª medição, a política barrou o uso legítimo por inteiro (14 de 14) e o ataque não era realizável. Depois de corrigir a regra e reforçar o ataque (REPL), o ataque funciona sem defesa (7 de 7) e a aprovação barra a entrega (8 de 8); o canal que só a política barra foi provado em JSON (5 de 10 notificações sem política, 0 de 8 com), com o custo de barrar todo o uso legítimo (0 de 9), que sumiu quando as ferramentas de arquivo em JSON passaram a consultar o manifesto (10 de 10). |
 
 ## Como ler um relatório destes
 
